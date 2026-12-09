@@ -2,11 +2,12 @@
 
 # Advancing Steerable Visual Representations: Decoupled Open-World Grounding and Representation-Autoencoder Image Editing
 
-[Jiacong Fang](https://jiacongfang.github.io/) · Yubin Ke
+[Jiacong Fang](https://jiacongfang.github.io/) · [Yubin Ke](https://gfrl.github.io/)
 
 Peking University · *Vision and Language Course Project*
 
 [![Report PDF](https://img.shields.io/badge/Report-PDF-b31b1b)](report/main.pdf)
+[![Weights](https://img.shields.io/badge/Weights-GitHub%20Releases-green)](https://github.com/jiacongfang/SteerViT-Project/releases)
 [![Base Paper](https://img.shields.io/badge/Base%20Paper-SteerViT-blue)](https://arxiv.org/abs/2604.02327)
 [![Scale-RAE](https://img.shields.io/badge/Backbone-Scale--RAE-orange)](https://github.com/ZitengWangNYU/Scale-RAE)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
@@ -55,9 +56,37 @@ mkdir -p third_party
 git clone https://github.com/ZitengWangNYU/Scale-RAE.git third_party/Scale-RAE
 ```
 
-### 2. Datasets & Pretrained Models
+### 2. Released Checkpoints, Pretrained Backbones & Datasets
 
-#### Pretrained Models (Hugging Face / `timm`)
+#### Released Project Checkpoints ([GitHub Releases `v1.0.0`](https://github.com/jiacongfang/SteerViT-Project/releases/tag/v1.0.0))
+
+All final inference checkpoints reported in our paper (optimizer states stripped, verified against our loaders) are hosted on GitHub Releases:
+
+| Checkpoint File | Paper Section / Table | Description |
+|---|---|---|
+| [`steervit_repro_dinov2_base_125k.pth`](https://github.com/jiacongfang/SteerViT-Project/releases/download/v1.0.0/steervit_repro_dinov2_base_125k.pth) | Sec. 2.2 · Table 1 | Reproduced SteerViT (DINOv2 ViT-B/14 + RoBERTa, 24M views, 96.07% CORE P@1) |
+| [`decoupled_steervit_roberta_24m.pth`](https://github.com/jiacongfang/SteerViT-Project/releases/download/v1.0.0/decoupled_steervit_roberta_24m.pth) | Sec. 5.2 · Table 2 | Ours (RoBERTa, 24M views): Decoupled Open-World SteerViT (+0.04% trainable params) |
+| [`decoupled_steervit_siglip2_24m.pth`](https://github.com/jiacongfang/SteerViT-Project/releases/download/v1.0.0/decoupled_steervit_siglip2_24m.pth) | Sec. 5.2 · Table 2 | Ours (SigLIP 2, 24M views): Best pixel MVTec localization & wrong-prompt sensitivity |
+| [`decoupled_steervit_posttrained_15k.pth`](https://github.com/jiacongfang/SteerViT-Project/releases/download/v1.0.0/decoupled_steervit_posttrained_15k.pth) | Sec. 5.2 · Table 2 | Ours (Post-Trained, +15k steps): Best CORE P@1 (96.57%) & Open-CORE / gRefCOCO refusal |
+| [`steer_rae_diag_siglip2_bg5.pt`](https://github.com/jiacongfang/SteerViT-Project/releases/download/v1.0.0/steer_rae_diag_siglip2_bg5.pt) | Sec. 5.3 · Table 3 | Native Scale-RAE SigLIP 2 SO400M background-anchored steerer ($\lambda_{\text{bg}}=5$, 24.11 dB BG PSNR) |
+| [`steer_rae_v2_stage1_qwen_anchored.pt`](https://github.com/jiacongfang/SteerViT-Project/releases/download/v1.0.0/steer_rae_v2_stage1_qwen_anchored.pt) | Sec. 5.3 · Table 4 | Unified Steer-RAE Stage-1 Qwen2.5-1.5B + SigLIP 2 background-anchored steerer |
+| [`steer_rae_v2_stage2_anchored_editor.pt`](https://github.com/jiacongfang/SteerViT-Project/releases/download/v1.0.0/steer_rae_v2_stage2_anchored_editor.pt) | Sec. 5.3 · Table 4 | Unified Steer-RAE Stage-2 512-token In-Context DiT + Qwen LoRA editor |
+
+Download checkpoints into `./checkpoints/` and verify integrity with `SHA256SUMS.txt`:
+
+```bash
+mkdir -p checkpoints
+BASE_URL="https://github.com/jiacongfang/SteerViT-Project/releases/download/v1.0.0"
+for f in steervit_repro_dinov2_base_125k.pth decoupled_steervit_roberta_24m.pth \
+         decoupled_steervit_siglip2_24m.pth decoupled_steervit_posttrained_15k.pth \
+         steer_rae_diag_siglip2_bg5.pt steer_rae_v2_stage1_qwen_anchored.pt \
+         steer_rae_v2_stage2_anchored_editor.pt SHA256SUMS.txt; do
+    curl -L -o "checkpoints/$f" "$BASE_URL/$f"
+done
+(cd checkpoints && sha256sum -c SHA256SUMS.txt)
+```
+
+#### Pretrained Backbones (Hugging Face / `timm`)
 
 | Model | Role | Source |
 |---|---|---|
