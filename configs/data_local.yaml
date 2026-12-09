@@ -1,0 +1,4 @@
+dataset: "JonaRuthardt/SteerViT"
+mscoco: "./data/coco"
+visual_genome: "./data/visual_genome"
+mapillary: "./data/mapillary/images"

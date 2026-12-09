@@ -1,0 +1,10 @@
+steer_mode: unsteered
+batch_size: 1
+grad_accum: 8
+gradient_checkpointing: true
+lr: 0.0001
+steer_lr: 0.00002
+warmup_steps: 500
+max_steps: 30000
+val_interval: 500
+checkpoint_interval: 500

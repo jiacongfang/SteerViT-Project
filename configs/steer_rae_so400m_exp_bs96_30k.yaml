@@ -1,0 +1,22 @@
+seed: 42
+token_gate: false
+
+data:
+  allowed_datasets: [coco, visual genome]
+
+train:
+  train_iters: 30_000
+  batch_size: 24
+  num_workers: 6
+  precision: bf16
+  bg_anchor_weight: 0.0
+  initial_lr: 4.0e-4
+  final_lr: 4.0e-5
+  cos_decay_steps: 10_000
+  max_grad_norm: 1.0
+  log_every: 10
+
+eval:
+  every_n_steps: 2_000
+  checkpoint_every: 5_000
+  output_dir: outputs/steer_rae_so400m_vanilla_bs96_30k

@@ -1,0 +1,12 @@
+steer_mode: anchored_steer
+stage1_ckpt: outputs/steer_rae_v2_stage1_anchored/best.pt
+batch_size: 1
+grad_accum: 8
+gradient_checkpointing: true
+bg_reg_weight: 0.1
+lr: 0.0001
+steer_lr: 0.00002
+warmup_steps: 500
+max_steps: 30000
+val_interval: 500
+checkpoint_interval: 500

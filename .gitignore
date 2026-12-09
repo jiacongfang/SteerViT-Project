@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environments
+.venv/
+envs/
+
+# Data, caches, weights, outputs
+data/
+data_benchmarks/
+checkpoints/
+ckpts/
+hf_cache/
+outputs/
+wandb/
+third_party/
+
+# LaTeX build intermediates (keep report/main.pdf)
+report/*.aux
+report/*.bbl
+report/*.blg
+report/*.brf
+report/*.log
+report/*.out
+report/*.toc
+report/*.lof
+report/*.lot
+report/page_previews/
+
+# OS / Editor
+.DS_Store
+*.swp
+.vscode/

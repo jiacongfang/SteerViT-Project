@@ -1,0 +1,383 @@
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage{cvpr}
+
+\title{Advancing Steerable Visual Representations: Decoupled Open-World Grounding and Representation-Autoencoder Image Editing}
+
+\author{Jiacong Fang \qquad Yubin Ke\\
+Peking University\\
+{\tt\small \{jiacong\_fang, yubinke\}@stu.pku.edu.cn}\\[4pt]
+{\small Course Project Report: Vision and Language}}
+
+\begin{document}
+
+\twocolumn[{%
+\renewcommand\twocolumn[1][]{#1}%
+\maketitle
+\begin{center}
+  \captionsetup{type=figure}
+  \includegraphics[width=0.90\textwidth]{cvpr_figures/orig_steervit_teaser.pdf}
+  \caption{\textbf{Overview of the selected paper, SteerViT~\cite{Ruthardt2026SteerViT}.} Given a single image and different natural-language prompts, SteerViT redirects \texttt{[CLS]} attention and shifts global visual embeddings toward the queried concept (\eg, ``cat'') while keeping the underlying ViT frozen.}
+  \label{fig:orig_teaser}
+  \vspace{8pt}
+\end{center}
+}]
+
+\begin{abstract}
+\textit{Steerable Visual Representations} (\textit{i.e.}, SteerViT) equips frozen Vision Transformers with prompt-conditioned features via lightweight gated cross-attention trained on referential segmentation. We first summarize the motivation and design of SteerViT and reproduce its conditional retrieval accuracy alongside reproduced visualizations. Diagnostic analysis motivates two extensions. First, we mitigate global \texttt{[CLS]} and spatial patch drift as well as poor confidence calibration under spatial softmax via patch-only cross-attention, attention routing, a zero-initialized per-token gate, masked-crop contrastive alignment, background anchoring, and absent-target calibration, outperforming official SteerViT on 11 of 12 reported visual benchmark metrics. Second, to extend steerable representations from visual understanding to localized image editing, we pair SteerViT with Representation Autoencoders, whose frozen pixel decoder exposes severe background feature drift under vanilla steering. Adding a loss-only background anchor restores background fidelity and supports a unified in-context DiT editor sharing one language model, where latent residual gating substantially improves background and distractor preservation.
+\end{abstract}
+
+%==============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Self-supervised Vision Transformers (ViTs) such as DINOv2~\cite{Oquab2024DINOv2} and MAE~\cite{He2022MAE} capture rich semantic and geometric structure, yet encode every image identically regardless of downstream intent. Conversely, vision-language models such as CLIP~\cite{Radford2021CLIP} and SigLIP~2~\cite{Tschannen2025SigLIP2}, as well as Multimodal Large Language Models (MLLMs), fuse language only after visual encoding or inside billion-parameter language backbones, limiting query-aware modulation of internal visual features. \textit{Steerable Visual Representations} (SteerViT)~\cite{Ruthardt2026SteerViT} takes an inverted approach. It freezes both a pretrained ViT and a text encoder, injecting text conditioning directly into intermediate visual blocks via lightweight gated cross-attention trained on referential segmentation.
+
+In this course project, we study, reproduce, diagnose, and extend SteerViT along two complementary fronts.
+
+\noindent\textbf{Advancing Visual Understanding and Grounding.}
+Evaluating SteerViT across original and extended visual benchmarks exposes both global \texttt{[CLS]} and spatial patch drift, along with poor confidence calibration on open-world prompts targeting absent or small objects. We address these issues with patch-only cross-attention, attention routing, scaled per-token gating, masked-crop contrastive alignment, background anchoring, and area-invariant absent-target calibration.
+
+\noindent\textbf{Extending SteerViT to RAE Image Editing.}
+Coupling SteerViT with Representation Autoencoders (RAE~\cite{Zheng2025RAE}, Scale-RAE~\cite{Tong2026ScaleRAE}) turns the frozen pixel decoder into a direct pixel-level probe that reveals severe background feature drift under standard steering. A loss-only background anchor restores background fidelity and supports both training-free localized FlowEdit~\cite{Kulikov2025FlowEdit} and a unified in-context DiT editor sharing one language model, evaluated on PIE-Bench~\cite{Ju2024DirectInversion}, multi-instance COCO~\cite{Lin2014COCO}, and MagicBrush~\cite{Zhang2023MagicBrush}.
+
+%==============================================================================
+\section{Selected Paper Overview and Reproduction}
+\label{sec:paper_repro}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.75\columnwidth]{cvpr_figures/orig_steervit_pipeline.pdf}
+  \caption{\textbf{Original SteerViT training architecture~\cite{Ruthardt2026SteerViT}.} Lightweight trainable gated cross-attention layers are interleaved into frozen ViT blocks and supervised via patch-level soft cross-entropy over referring masks.}
+  \label{fig:orig_pipeline}
+\end{figure}
+
+\subsection{Overview of SteerViT}
+\label{sec:steervit_overview}
+
+\noindent\textbf{Motivation.}
+Generic self-supervised ViTs such as DINOv2~\cite{Oquab2024DINOv2} excel at retrieval, classification, and dense prediction, yet their representations remain static and dominated by the most visually salient object due to photographer bias in visual pretraining. In Fig.~\ref{fig:orig_teaser}, for example, unsteered DINOv2 encodes the indoor scene primarily as ``cat'', neglecting smaller concepts such as ``bookshelf'' or ``remote control''. Prior multimodal architectures struggle to combine \textit{text steerability} with \textit{general-purpose visual quality}. Dual encoders such as CLIP~\cite{Radford2021CLIP} and SigLIP~\cite{Zhai2023SigLIP} apply late fusion only after visual encoding, so text cannot alter internal visual features. Open-vocabulary localizers are steerable but specialized for detection and segmentation, while MLLMs fuse vision inside billion-parameter language backbones, yielding language-centric features with diminished visual fidelity and high inference cost.
+
+\noindent\textbf{Core Insight and Architecture.}
+SteerViT~\cite{Ruthardt2026SteerViT} inverts the MLLM paradigm to build a \textit{vision-centric multimodal representation} via early fusion inside a frozen ViT (Fig.~\ref{fig:orig_pipeline}). Rather than modifying pretrained visual weights, it freezes both DINOv2 ViT-B/14 and RoBERTa-Large~\cite{Liu2019RoBERTa}, projects $\ell_2$-normalized text token states to the visual width via a trainable two-layer MLP adapter, and interleaves lightweight multi-head cross-attention layers (mirroring Flamingo~\cite{Alayrac2022Flamingo}, with visual tokens attending to text) before self-attention in odd-numbered ViT blocks ($\ell \in \{1,3,5,7,9,11\}$):
+\begin{equation}
+  X'_\ell = X_\ell + \tanh(\alpha \cdot a_\ell)\, \mathrm{CA}_\ell(X_\ell, H_t),
+  \label{eq:steervit_gca}
+\end{equation}
+where visual tokens attend to adapted text tokens $H_t$, $a_\ell$ is a zero-initialized scalar gate, and $\alpha$ is an inference-time multiplier. Zero initialization ($a_\ell = 0$) guarantees exact equivalence to the frozen ViT at the start of training, while varying $\alpha$ at inference traces a controllable trade-off between steerability and unsteered feature fidelity, analogous to top-down task-guided visual attention.
+
+\noindent\textbf{Localization Proxy Objective.}
+A key insight of SteerViT is that simple patch-level referential segmentation suffices to induce general semantic steerability without any pixel decoder. Only the text adapter, cross-attention layers ($\sim$21M trainable parameters), and a linear patch head are trained via spatial soft cross-entropy over the steered final-layer patch tokens $Z_1$ and normalized referring masks $q$~\cite{Yu2016RefCOCO}:
+\begin{equation}
+  \mathcal{L}_{\mathrm{seg}} = -\sum_{i=1}^{N} q_i \log \mathrm{softmax}_i(w^\top Z_{1,i} + b).
+  \label{eq:softce}
+\end{equation}
+Forcing cross-attention layers to route prompt cues into referred patches naturally steers both spatial attention and global \texttt{[CLS]} semantics, transferring zero-shot to conditional retrieval (CORE) and attention steering (MOSAIC)~\cite{Ruthardt2026SteerViT}, as well as industrial anomaly localization (MVTec AD~\cite{Bergmann2019MVTec}).
+
+\begin{figure*}[t]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{cvpr_figures/fig2_repro_attention.pdf}
+    \caption{Multi-prompt \texttt{[CLS]} attention steering on multi-object scenes.}
+    \label{fig:repro_attn}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{cvpr_figures/fig2_repro_core.pdf}
+    \caption{CORE Kitchen conditional retrieval.}
+    \label{fig:repro_core}
+  \end{subfigure}
+  \caption{\textbf{Reproduced qualitative visualizations using our SteerViT checkpoint.} (a)~Prompt-agnostic DINOv2 fixates on the single most salient region, whereas our reproduced SteerViT shifts \texttt{[CLS]} attention cleanly to each prompted object across both a $2\times 2$ multi-scene mosaic and a cluttered outdoor market. (b)~On CORE Kitchen, unsteered DINOv2 retrieves 0/4 correct objects per query (matching cabinet layout), while our reproduced SteerViT retrieves 4/4 exact target objects per query across diverse kitchens.}
+  \label{fig:repro_visuals}
+\end{figure*}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{Reproduction of SteerViT (DINOv2 ViT-B/14).} CORE reports Precision@1 (\%) across all 2,390 queries (6 scenes), alongside 80k and 125k training steps (batch size 192). Our 125k reproduction matches the paper's 96.0\% CORE P@1 and exceeds the released checkpoint on validation target probability mass.}
+  \label{tab:repro}
+  \footnotesize
+  \setlength{\tabcolsep}{2.6pt}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{Evaluation Split} & \textbf{Unsteered} & \textbf{Official} & \textbf{Repro (80k)} & \textbf{Repro (125k)} \\
+    \midrule
+    CORE Bathroom & 55.40 & \textbf{99.20} & 99.00 & \textbf{99.20} \\
+    CORE Kitchen & 38.00 & \textbf{98.80} & 98.40 & \textbf{98.80} \\
+    CORE Living Room & 32.80 & \textbf{97.00} & 96.20 & 95.40 \\
+    CORE Park & 56.28 & 93.95 & 93.95 & \textbf{96.28} \\
+    CORE Residential & 34.86 & \textbf{98.29} & 97.71 & 96.57 \\
+    CORE Street & 46.80 & \textbf{91.20} & 90.20 & 90.60 \\
+    \midrule
+    \textbf{CORE Global P@1} & 43.81 & \textbf{96.44} & 95.90 & 96.07 \\
+    \textbf{CORE Global P@5} & 35.25 & \textbf{95.24} & 94.79 & 94.84 \\
+    \midrule
+    Ref.\ Val Prob.\ Mass & --- & 65.93 & --- & \textbf{69.45} \\
+    Ref.\ Val Loss $\downarrow$ & --- & 4.517 & --- & \textbf{4.396} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\subsection{Reproduction Results}
+\label{sec:repro}
+
+Before developing extensions, we reproduced SteerViT (DINOv2 ViT-B/14 with frozen RoBERTa-Large) from scratch at the paper's 24M positive image--expression view budget and verified that our evaluation pipeline reproduces the released checkpoint's official scores.
+
+\noindent\textbf{Quantitative Parity.}
+Table~\ref{tab:repro} reports per-scene and global conditional retrieval accuracy across all 2,390 CORE queries alongside held-out referential validation metrics. Our checkpoint reaches 96.07\% global CORE P@1, closely matching both the paper's 96.0\% headline and the official checkpoint's 96.44\% while improving by more than 52 points over unsteered DINOv2. Per-scene patterns remain consistent across indoor and outdoor splits, with Bathroom and Kitchen exceeding 98.8\% and cluttered street scenes remaining the hardest split for both models. On held-out referring validation, our model also achieves slightly higher target probability mass (69.45\% vs.\ 65.93\%) and lower segmentation loss, while remaining within a few points of the official checkpoint on MOSAIC and Waterbirds (Table~\ref{tab:vision_main}).
+
+\noindent\textbf{Qualitative Verification.}
+Figure~\ref{fig:repro_visuals} reproduces SteerViT's two signature qualitative behaviors directly from our trained checkpoint. In Fig.~\ref{fig:repro_attn}, unsteered DINOv2 fixates statically on the single most salient region regardless of user intent, whereas our reproduced model cleanly redirects final-layer \texttt{[CLS]} attention onto distinct queried concepts in both a $2\times 2$ multi-scene mosaic and a cluttered outdoor market. In Fig.~\ref{fig:repro_core}, unsteered DINOv2 retrieves kitchens by shared cabinet layout and lighting (0/4 target matches per query), while our reproduced model suppresses global scene similarity and retrieves 4/4 distinct kitchens containing the prompted small object.
+
+%==============================================================================
+\section{Motivation and Diagnostic Analysis}
+\label{sec:motivation}
+
+Although our reproduction confirms SteerViT's strength on in-distribution conditional retrieval, probing how language steering alters internal visual tokens reveals concrete failure modes that motivate our two extensions.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{cvpr_figures/fig5_rae_diagnosis.pdf}
+  \caption{\textbf{Qualitative frozen-decoder diagnosis on native Scale-RAE.} Unanchored SteerViT washes out background color and contrast ($14.7$--$15.4$\,dB vs.\ unsteered reconstruction) and exhibits nearly uniform patch drift ($\mathrm{FG/BG} \approx 1.0$--$1.1\times$). Loss-only background anchoring (Sec.~\ref{sec:method_vision}) preserves the background cleanly ($20.8$--$26.1$\,dB) and concentrates patch displacement onto the referred object.}
+  \label{fig:rae_diag}
+\end{figure*}
+
+\subsection{Limitations in Visual Understanding and Grounding}
+\label{sec:motiv_vision}
+
+SteerViT aims to preserve DINOv2's general visual representation while adding text controllability. To test whether this holds beyond conditional retrieval, we evaluate official SteerViT across complementary benchmark families: spurious-correlation robustness on Waterbirds~\cite{Sagawa2020Waterbirds} (classifying bird species without relying on background habitats) and fine-grained recognition on StanfordCars~\cite{Krause2013StanfordCars}; dense geometric matching and segmentation on SPair-71k~\cite{Min2019SPair} (semantic keypoint correspondence), DAVIS-2017~\cite{PontTuset2017DAVIS} (video object propagation), and CAMO~\cite{Le2019CAMO} (camouflaged object segmentation); and open-world grounding on gRefCOCO~\cite{Liu2023gRefCOCO} (which includes absent-target expressions requiring rejection) and PACO~\cite{Ramanathan2023PACO} (small object-part localization). Probing these tasks reveals two coupled structural limitations.
+
+\noindent\textbf{Unconstrained \texttt{[CLS]} and Patch Feature Drift.}
+In Eq.~\eqref{eq:steervit_gca}, cross-attention injects text directly into both \texttt{[CLS]} and all spatial patches through a single uniform scalar gate $a_\ell$. Because Eq.~\eqref{eq:softce} constrains only a rank-1 linear projection $w^\top Z_{1,i}$ up to an additive constant, we hypothesize that both \texttt{[CLS]} and non-target patches drift off DINOv2's pretrained manifold. Consistent with the pixel-level background drift observed in Sec.~\ref{sec:motiv_rae}, Table~\ref{tab:vision_main} shows noticeable degradation relative to frozen DINOv2 on both global background-invariant classification (Waterbirds worst-group accuracy drops by nearly 14 points) and dense spatial tasks (CAMO $F_{1,\max}$ drops by 17 points and DAVIS-2017 drops by nearly 5 points).
+
+\noindent\textbf{Uncalibrated Spatial Softmax on Absent and Small Targets.}
+Spatial softmax forces patch probabilities to sum to one over the image, implicitly assuming that every prompt refers to a present object of typical size. When a queried object is absent from the scene, the model still concentrates probability mass onto spurious patches, causing high false-positive rates on gRefCOCO. Likewise, when a target occupies only a tiny fraction of the image, as in PACO part segmentation, fixed-threshold localization breaks down.
+
+\subsection{Background Drift in Generative Decoding and Editing}
+\label{sec:motiv_rae}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.96\textwidth]{cvpr_figures/fig3_method_pipeline.pdf}
+  \caption{\textbf{Overview of our two proposed extensions in SteerViT's visual style.} (a)~\textbf{Decoupled Open-World SteerViT:} text cross-attention is restricted strictly to patch tokens with a per-token gate (+0.04\% extra trainable parameters), while \texttt{[CLS]} bypasses cross-attention and aggregates steered patches via frozen self-attention under last-block attention routing, masked-crop contrastive alignment (Virtual-Crop InfoNCE), background anchoring, and area-invariant absent-target calibration. (b)~\textbf{Unified Steer-RAE Editor:} a single shared Qwen2.5-1.5B backbone drives both a Stage-1 background-anchored SigLIP~2 steerer and a Stage-2 512-token in-context DiT, fused via parameter-free latent residual gating before frozen RAE decoding.}
+  \label{fig:method_pipeline}
+\end{figure*}
+
+Recent Representation Autoencoders (RAE~\cite{Zheng2025RAE}, Scale-RAE~\cite{Tong2026ScaleRAE}) pair a frozen visual encoder with a pixel decoder $D(\cdot)$ and a rectified-flow Diffusion Transformer (DiT)~\cite{Peebles2023DiT,Lipman2023FlowMatching,Liu2023RectifiedFlow}. Because the pixel decoder maps visual-encoder tokens directly back into RGB space, porting SteerViT onto Scale-RAE's native SigLIP~2 encoder turns $D(Z_1)$ into a direct pixel-level probe of what steering modifies relative to the unsteered tokens $Z_0$.
+
+As illustrated in Fig.~\ref{fig:rae_diag}, decoding vanilla steered tokens $Z_1$ on referring scenes such as ``right monitor'' or ``upper left quadrant of food'' exposes severe global background feature drift. Even though each prompt targets one localized region, unanchored steering washes out color and contrast across the entire unedited background and perturbs background tokens nearly as strongly as foreground tokens ($\mathrm{FG/BG} = 1.05\times$). A causal token-swap check confirms the source of this degradation: replacing only pure background tokens with their unsteered features $Z_0$ eliminates 88.4\% of the decoded background MSE, whereas restoring foreground tokens has negligible effect.
+
+For downstream instruction-based image editing, this finding highlights a central challenge. Editing requires changing the queried target while leaving surrounding background regions and same-class distractors untouched. Training-free masked FlowEdit~\cite{Kulikov2025FlowEdit} on a frozen generator preserves unedited pixels well when given accurate masks, yet often struggles with larger semantic edits. Conversely, fine-tuning an unsteered in-context DiT delivers strong semantic edits but alters unedited background regions and distractors. Anchoring background tokens directly inside the steerer and combining it with an in-context RAE editor bridges both sides of this trade-off.
+
+%==============================================================================
+\section{Proposed Method}
+\label{sec:method}
+
+Figure~\ref{fig:method_pipeline} summarizes our two extensions built on the same lightweight cross-attention steering backbone, corresponding to visual grounding (Fig.~\ref{fig:method_pipeline}a) and localized RAE image editing (Fig.~\ref{fig:method_pipeline}b). Both extensions share our background anchoring objective, while the editing extension keeps Scale-RAE's native SigLIP~2 and Qwen interface lightweight and intact.
+
+\subsection{Decoupled Open-World SteerViT}
+\label{sec:method_vision}
+
+To protect \texttt{[CLS]} from direct text drift, suppress non-target patch drift, and calibrate confidence on open-world prompts without auxiliary decoders, we introduce a set of lightweight modifications (Fig.~\ref{fig:method_pipeline}a).
+
+\noindent\textbf{Patch-Only Cross-Attention and Attention Routing.}
+In every cross-attention block, we bypass the \texttt{[CLS]} token completely so language modulates only spatial patch tokens. The \texttt{[CLS]} token acquires query-conditioned semantics exclusively through the frozen ViT's self-attention, guided by supervising the final block's average \texttt{[CLS]}-to-patch attention $\bar{a}_{\mathrm{cls}}$ toward the normalized target mask $q$:
+\begin{equation}
+  \mathcal{L}_{\mathrm{route}} = -\sum_{i=1}^{N} q_i \log \bar{a}_{\mathrm{cls},i}.
+  \label{eq:route}
+\end{equation}
+
+\noindent\textbf{Zero-Initialized Scaled Per-Token Gate.}
+To let background patches suppress unnecessary text perturbation while preserving identity initialization, we modulate each layer's scalar gate with a lightweight per-token factor computed from layer-normalized visual input $\tilde{x}_{\ell,i}=\mathrm{LN}(x_{\ell,i})$ and cross-attention update $\Delta\tilde{x}_{\ell,i}=\mathrm{LN}(\Delta x_{\ell,i})$ of channel width $C$:
+\begin{equation}
+  \gamma_{\ell,i} = \tanh(\alpha a_\ell) \cdot 2\sigma\!\big(C^{-1/2} u_\ell^\top [\tilde{x}_{\ell,i};\, \Delta\tilde{x}_{\ell,i}] + b_\ell\big),
+  \label{eq:tgate}
+\end{equation}
+where $u_\ell$ and $b_\ell$ are zero-initialized so $2\sigma(0)=1$ at initialization.
+
+\noindent\textbf{Masked-Crop Alignment and Background Anchoring.}
+Naively pulling steered \texttt{[CLS]} toward unsteered \texttt{[CLS]} shrinks cross-attention gates and weakens steerability. Instead, we align steered \texttt{[CLS]} to the frozen backbone's representation of the ground-truth masked target region using symmetric InfoNCE~\cite{Oord2018InfoNCE} (Virtual-Crop InfoNCE, $\mathcal{L}_{\mathrm{vc}}$), treating the unsteered full-image \texttt{[CLS]} as a hard negative whenever the target occupies less than half the image. Simultaneously, we anchor pure background patches $B = \{i : s_i = 0\}$ (patches with zero ground-truth mask overlap) to their unsteered frozen features $Z_0$:
+\begin{equation}
+  \mathcal{L}_{\mathrm{bg}} = \frac{1}{|B|} \sum_{i \in B} \frac{1}{C}\,\|Z_{1,i} - \mathrm{sg}(Z_{0,i})\|_2^2,
+  \label{eq:bg_anchor}
+\end{equation}
+with stop-gradient $\mathrm{sg}(\cdot)$, leaving boundary patches unconstrained.
+
+\noindent\textbf{Area-Invariant Absent-Target Calibration.}
+To support no-target rejection and calibrated patch probabilities without penalizing small objects or defects, we add a single learnable absent-target logit $l_{\mathrm{null}}$ and train with disjoint negative prompts using balanced SoftCE, patch BCE, and Dice objectives. Image-level presence is calibrated through an area-invariant peak-logit BCE loss $\mathcal{L}_{\mathrm{pres}}$ over $p_{\mathrm{pres}} = \sigma(\max_i l_i - l_{\mathrm{null}})$ on the patch logits $l_i$.
+
+\subsection{Unified Steer-RAE Image Editor}
+\label{sec:method_rae}
+
+To couple steerable visual features with generative editing inside Scale-RAE's unified latent space, we adopt a two-stage design (Fig.~\ref{fig:method_pipeline}b).
+
+\noindent\textbf{Stage 1: Background-Anchored Native Steerer.}
+We interleave odd-layer gated cross-attention into Scale-RAE's frozen SigLIP~2 visual tower and optimize $\mathcal{L} = \mathcal{L}_{\mathrm{seg}} + \lambda_{\mathrm{bg}}\mathcal{L}_{\mathrm{bg}}$ using Eq.~\eqref{eq:bg_anchor}. In our unified editor, Stage~1 directly reuses Scale-RAE's frozen Qwen2.5-1.5B~\cite{Yang2024Qwen25} backbone as its text encoder, avoiding any external language tower.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Comparison across 12 metrics on original and extended visual benchmarks.} At a matched 24M-view budget, \textit{Ours (RoBERTa)} (+0.04\% extra trainable params) outperforms official SteerViT on 11/12 metrics and frozen DINOv2 on 11/12; \textit{Ours (SigLIP~2)} achieves the strongest pixel MVTec localization and wrong-prompt sensitivity. \textit{Ours (Post-Trained)} adds 15k steps beyond 24M views. Drop~(W-Pr.) denotes wrong-prompt sensitivity and Open-CORE denotes absent-target CORE AUROC.}
+  \label{tab:vision_main}
+  \footnotesize
+  \setlength{\tabcolsep}{2.8pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lcccccccccccc@{}}
+    \toprule
+    & \multicolumn{6}{c}{\textbf{Original Benchmarks}} & \multicolumn{6}{c}{\textbf{Extended Benchmarks}} \\
+    \cmidrule(lr){2-7}\cmidrule(lr){8-13}
+    \textbf{Model} & \textbf{CORE} & \textbf{Drop} & \textbf{MOSAIC} & \textbf{WB} & \textbf{RefVal} & \textbf{MVTec} & \textbf{Open-CORE} & \textbf{gRef} & \textbf{gRef} & \textbf{DAVIS} & \textbf{CAMO} & \textbf{PACO} \\
+    \textbf{(Training Budget)} & P@1 & W-Pr. & AP & WGA & pm / IoU@0.5 & AUROC / PRO & AUROC & N-acc & gIoU & $\mathcal{J}\&\mathcal{F}$ & $F_{1,\max}$ & $F_{1,\max}$ \\
+    \midrule
+    DINOv2 (Unsteered) & 43.81 & 0.00 & 20.94 & \textbf{88.01} & 15.97 / 12.74 & 79.53 / 49.21 & 50.00 & 0.00 & 11.00 & 44.31 & 50.80 & 11.00 \\
+    Official SteerViT~\cite{Ruthardt2026SteerViT} & 96.44 & 46.82 & 62.89 & 74.14 & 65.93 / 36.00 & 88.62 / 81.22 & 91.17 & 37.97 & 35.24 & 39.67 & 33.87 & 10.73 \\
+    Reproduced SteerViT & 96.07 & 49.29 & 57.95 & 70.56 & 69.45 / 34.80 & 88.10 / 81.64 & 89.82 & 44.19 & 36.83 & 44.54 & 38.83 & 36.02 \\
+    \midrule
+    \textbf{Ours (RoBERTa, 24M views)} & 95.65 & 50.00 & \textbf{77.96} & 83.80 & \textbf{72.05 / 54.79} & 88.88 / 82.46 & 93.79 & 57.30 & 50.17 & 47.19 & \textbf{51.16} & 56.66 \\
+    \textbf{Ours (SigLIP~2, 24M views)} & 95.77 & \textbf{51.63} & 75.58 & 80.84 & 70.73 / 53.76 & \textbf{89.24 / 82.76} & 93.11 & 52.43 & 47.97 & \textbf{47.40} & 49.63 & 52.36 \\
+    \textbf{Ours (Post-Trained, +15k)} & \textbf{96.57} & 50.08 & 77.53 & 80.53 & 70.45 / 51.18 & 86.06 / 78.57 & \textbf{95.60} & \textbf{65.00} & \textbf{51.95} & 46.86 & 32.76 & \textbf{58.83} \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=0.92\textwidth]{cvpr_figures/fig4_vision_benchmarks.pdf}
+  \caption{\textbf{Quantitative gains and per-token gate ablation on visual benchmarks.} (a)~Absolute gains (pp) over official SteerViT across original and extended benchmarks (including PartImageNet~\cite{He2022PartImageNet}) at matched 24M-view exposure. (b)~Controlled ablation of the +0.04\% per-token gate at 5.12M views.}
+  \label{fig:vision_gains}
+\end{figure*}
+
+\noindent\textbf{Stage 2: Single-LLM In-Context DiT.}
+Given a source latent $x_{\mathrm{src}}$ and editing instruction $T$, we adapt Qwen2.5-1.5B and Scale-RAE's LightningDiT via LoRA~\cite{Hu2022LoRA}. We concatenate 256 noisy target tokens $x_t$ and 256 clean source context tokens $x_{\mathrm{src}}$ into a 512-token sequence sharing spatially aligned 2D RoPE frequencies~\cite{Su2024RoPE}, trained under shifted rectified-flow velocity matching~\cite{Liu2023RectifiedFlow}. Stage~1 can condition Stage~2 either through its steered feature displacement $\Delta Z = Z_1 - Z_0$ (or scalar $\|\Delta Z\|_2$) or through its calibrated spatial editing map $g$, with latent gating proving far more effective at preserving unedited pixels.
+
+\noindent\textbf{Parameter-Free Latent Residual Gating.}
+At inference, the shared Qwen2.5-1.5B performs two roles without loading a second language model. With Qwen LoRA disabled (preserving the frozen text states expected by Stage~1), Stage~1 predicts a calibrated spatial editing probability map $g \in [0,1]^{16\times 16}$. With LoRA enabled, Stage~2 generates the edited latent $\hat{x}_0$. Before calling the frozen RAE pixel decoder once, we apply parameter-free residual fusion directly in native latent space:
+\begin{equation}
+  x_0^{\mathrm{out}} = (1 - g)\odot x_{\mathrm{src}} + g \odot \hat{x}_0.
+  \label{eq:latent_gate}
+\end{equation}
+This combines Stage~2's semantic editability with Stage~1's background-anchored localization without pixel-space paste-back artifacts.
+
+%==============================================================================
+\section{Experiments}
+\label{sec:experiments}
+
+\subsection{Implementation Details}
+\label{sec:impl}
+
+\noindent\textbf{Visual Representation Models.}
+All DINOv2 ViT-B/14 ($336\times 336$, $24\times 24$ patches) models are trained in BF16 on COCO~\cite{Lin2014COCO} and Visual Genome~\cite{Krishna2017VisualGenome} referential segmentation ($\sim$2.18M pairs, verified for zero train/test image overlap across all evaluation benchmarks) on 16$\times$A100 GPUs at the matched paper budget of 24M positive image--expression views (125k steps at batch size 192 for reproduction, and 93.75k steps at batch size 256 for our decoupled variants). We use frozen RoBERTa-Large (or frozen SigLIP~2 SO400M text embeddings~\cite{Tschannen2025SigLIP2}) with loss weights $\lambda_{\mathrm{route}}=0.25$, $\lambda_{\mathrm{vc}}=0.20$, $\lambda_{\mathrm{bg}}=0.14$, and $\lambda_{\mathrm{pres}}=0.25$, adding only 0.04\% extra trainable parameters relative to SteerViT's $\sim$21M trainable parameters. We also evaluate a post-trained variant fine-tuned for 15k additional steps with our decoupled objective from our reproduced SteerViT checkpoint.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Native Scale-RAE decoder diagnosis ($N=200$) and CORE spatial pooling (2,390 queries).} Background PSNR and LPIPS are measured w.r.t.\ unsteered RAE reconstruction. Loss-only background anchoring cuts background MSE drift ($E_{\mathrm{bg}}$) by 22$\times$--103$\times$, improves background PSNR by up to +8.10\,dB (paired $t$-test, $p = 1.44\times 10^{-34}$), and strengthens displacement-weighted ($Z_0$) and head-weighted ($Z_1$) CORE pooling.}
+  \label{tab:rae_lens}
+  \footnotesize
+  \setlength{\tabcolsep}{5.8pt}
+  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    \textbf{SigLIP~2 SO400M Steering Variant} & \textbf{$E_{\mathrm{bg}}$} $\downarrow$ & \textbf{FG/BG Ratio} $\uparrow$ & \textbf{BG PSNR (dB)} $\uparrow$ & \textbf{BG LPIPS} $\downarrow$ & \textbf{CORE Disp-$Z_0$} & \textbf{CORE Head-$Z_1$} \\
+    \midrule
+    Unanchored ($\lambda_{\mathrm{bg}}{=}0$) & 1.445 & 1.05$\times$ & 16.01 & 0.265 & 45.69 & 93.39 \\
+    \textbf{Anchored ($\lambda_{\mathrm{bg}}{=}1$, loss-only)} & 0.066 & 3.50$\times$ & 22.64 & 0.080 & 78.49 & 94.69 \\
+    \textbf{Anchored ($\lambda_{\mathrm{bg}}{=}5$, loss-only)} & \textbf{0.014} & \textbf{5.70$\times$} & \textbf{24.11} & \textbf{0.058} & \textbf{85.86} & 93.77 \\
+    \textbf{Anchored + Per-Token Gate (+0.021\%)} & 0.066 & 4.31$\times$ & 22.39 & 0.082 & 81.67 & \textbf{94.81} \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{Unified instruction-based image editing across three benchmarks} (PIE-Bench localized subset, Multi-Instance COCO, and MagicBrush; all sharing Qwen2.5-1.5B + LightningDiT with 30-step sampling at $\mathrm{CFG}=4.0$). BG/Dist PSNR is evaluated w.r.t.\ RAE reconstruction~(r), source image~(s), or ground-truth target~(t). Latent residual gating drives the main background preservation gains (trading some edit strength for fidelity), while Stage-1 background anchoring improves preservation at matched edit strength.}
+  \label{tab:editing_main}
+  \footnotesize
+  \setlength{\tabcolsep}{3.4pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lcccccccccc@{}}
+    \toprule
+    & \multicolumn{4}{c}{\textbf{PIE-Bench ($N=228$)}} & \multicolumn{3}{c}{\textbf{Multi-Instance COCO ($N=32$)}} & \multicolumn{3}{c}{\textbf{MagicBrush ($N=1{,}053$)}} \\
+    \cmidrule(lr){2-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+    \textbf{Unified Steer-RAE} & \textbf{BG PSNR} & \textbf{BG LPIPS} & \textbf{Struct} & \textbf{DirCLIP} & \textbf{BG PSNR} & \textbf{Dist PSNR} & \textbf{Tgt Dir} & \textbf{BG PSNR} & \textbf{L1} & \textbf{DINO} \\
+    \textbf{Editor Variant} & (r, dB) $\uparrow$ & (r) $\downarrow$ & Dist $\downarrow$ & $\uparrow$ & (s, dB) $\uparrow$ & (s, dB) $\uparrow$ & CLIP $\uparrow$ & (t, dB) $\uparrow$ & $\downarrow$ & $\uparrow$ \\
+    \midrule
+    Unsteered In-Context DiT & 18.32 & 0.2280 & 0.0614 & \textbf{0.1609} & 14.06 & 13.45 & 0.0981 & 11.47 & 0.1404 & 0.8189 \\
+    Unanchored Steer + DiT & 18.76 & 0.2259 & 0.0561 & 0.1531 & 14.71 & 14.32 & 0.0968 & 11.47 & 0.1388 & 0.8042 \\
+    Mask-Only Context + DiT & 18.85 & 0.2176 & 0.0580 & 0.1539 & 14.44 & 13.61 & 0.0953 & 11.49 & 0.1369 & 0.8185 \\
+    Unanchored + Raw Gate & 24.74 & 0.0732 & 0.0355 & 0.1429 & 17.80 & 16.23 & 0.0809 & --- & --- & --- \\
+    \midrule
+    Ours (Anchored, No Gate) & 18.14 & 0.2345 & 0.0626 & 0.1600 & 13.89 & 13.23 & \textbf{0.1077} & 11.45 & 0.1431 & 0.8111 \\
+    \textbf{Ours (Anchored + Balanced Gate)} & 24.47 & 0.0792 & 0.0349 & 0.1388 & 17.34 & 15.41 & 0.0902 & \textbf{12.20} & \textbf{0.1003} & \textbf{0.8707} \\
+    \textbf{Ours (Anchored + Normalized Gate)} & 27.75 & 0.0429 & 0.0277 & 0.1176 & 18.44 & 16.70 & 0.0805 & --- & --- & --- \\
+    \textbf{Ours (Anchored + Sharp Gate)} & \textbf{29.21} & \textbf{0.0337} & \textbf{0.0251} & 0.1035 & \textbf{18.74} & \textbf{16.94} & 0.0767 & --- & --- & --- \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+\noindent\textbf{Steer-RAE Editing Models.}
+All RAE experiments build on Scale-RAE (SigLIP~2 SO400M/14 at $224\times 224$ with $16\times 16$ latent tokens, Qwen2.5-1.5B, and LightningDiT-2.4B) on 4$\times$A800 GPUs. For decoder diagnosis, we train 13 odd-layer cross-attention blocks for 30k steps (batch size 96) with $\lambda_{\mathrm{bg}}\in\{0,1,5\}$ (no extra parameters) and an optional $+0.021\%$ per-token gate. For unified editing, Stage~2 fine-tunes Qwen LoRA ($r=32$) and DiT LoRA ($r=64$) for 6k steps (batch size 48) on paired editing datasets. At inference, we run 30-step Euler sampling with classifier-free guidance ($\mathrm{CFG}=4.0$)~\cite{Ho2022CFG} and evaluate latent gate profiles ranging from a softer shifted sigmoid (\textit{Balanced}), to peak-normalized probability (\textit{Normalized}), to a higher-contrast temperature-scaled map (\textit{Sharp}).
+
+\subsection{Visual Understanding Benchmarks}
+\label{sec:exp_vision}
+
+We evaluate our decoupled models against unsteered DINOv2, official SteerViT, and our reproduction across both original SteerViT benchmarks and extended benchmarks covering absent-target grounding, object parts~\cite{Ramanathan2023PACO,He2022PartImageNet}, video propagation, and camouflaged segmentation. Results are reported in Table~\ref{tab:vision_main} and Fig.~\ref{fig:vision_gains}.
+
+\noindent\textbf{Main Results.}
+With only 0.04\% extra trainable parameters, Ours (RoBERTa, 24M views) outperforms official SteerViT on 11 of the 12 reported benchmark metrics in Table~\ref{tab:vision_main} and outperforms frozen DINOv2 on 11 of 12. The largest gains appear on open-world grounding (gRefCOCO, RefVal, PACO), attention steering (MOSAIC), and tasks where vanilla steering degrades relative to DINOv2 (Waterbirds, DAVIS-2017, and CAMO). Unlike vanilla SteerViT, our decoupled representation recovers frozen DINOv2's performance on CAMO and improves upon it on DAVIS-2017. On PACO, our reproduction already scores well above the released checkpoint (likely reflecting threshold sensitivity under spatial softmax), and our decoupled model improves by a further 20.6 points over our reproduction.
+
+\noindent\textbf{Text Encoders and Post-Training.}
+Replacing RoBERTa with a frozen SigLIP~2 text encoder consistently strengthens zero-shot pixel anomaly localization on MVTec AD and increases wrong-prompt sensitivity. Conversely, post-training from a standard SteerViT checkpoint achieves the strongest CORE P@1 and absent-target rejection on Open-CORE and gRefCOCO, though it uses 15k extra steps beyond the 24M-view budget and inherits partial dense-feature drift from the unanchored initialization.
+
+\noindent\textbf{Component Ablations.}
+Controlled ablations confirm the role of each component. Applying naive cosine alignment while \texttt{[CLS]} still receives cross-attention shrinks the gates and sharply degrades MOSAIC steerability, whereas decoupling via patch-only cross-attention, attention routing, and masked-crop alignment recovers strong steerability even without a per-token gate. As shown in Fig.~\ref{fig:vision_gains}b, adding the per-token gate at matched 5.12M views delivers consistent improvements on spatially delicate tasks, most notably camouflaged segmentation (CAMO) and fine-grained description grounding (PODS~\cite{Ruthardt2026SteerViT}).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{cvpr_figures/fig6_editing_qualitative.pdf}
+  \caption{\textbf{Qualitative instruction-based editing comparisons on PIE-Bench and Multi-Instance COCO.} Ungated editors (unsteered DiT and unanchored steering without gating) bleach the tropical sky (row~1), warp wire-basket geometry (row~2), tint the monochrome room sepia (row~3), and garble the station sign (row~4). Latent residual gating prevents these global shifts, with our Normalized anchored gate offering the cleanest overall preservation across scenes.}
+  \label{fig:editing_qual}
+\end{figure*}
+
+\subsection{RAE Diagnosis and Image Editing}
+\label{sec:exp_rae}
+
+We evaluate our RAE extensions across three settings: frozen-decoder feature diagnosis on Scale-RAE's native SigLIP~2 encoder, training-free masked FlowEdit on the frozen generator, and unified instruction-based editing across PIE-Bench~\cite{Ju2024DirectInversion}, multi-instance COCO~\cite{Lin2014COCO}, and MagicBrush~\cite{Zhang2023MagicBrush} using PSNR, perceptual LPIPS~\cite{Zhang2018LPIPS}, structural distance, and Directional CLIP.
+
+\noindent\textbf{Frozen-Decoder Diagnosis.}
+Table~\ref{tab:rae_lens} and Fig.~\ref{fig:rae_diag} compare unanchored and background-anchored steering variants on Scale-RAE's native encoder. Adding our loss-only background anchor reduces background drift by up to two orders of magnitude, recovers up to 8.1\,dB in decoded background PSNR, and concentrates feature displacement sharply onto the referred target. This localization clarity also strengthens conditional retrieval without sacrificing accuracy: displacement-weighted $Z_0$ pooling on CORE rises by more than 40 points, and head-weighted $Z_1$ pooling peaks at 94.81\% P@1.
+
+\noindent\textbf{Training-Free FlowEdit.}
+As an intermediate check before fine-tuning an editor, we supplied displacement-derived localization masks from our anchored steerer to masked FlowEdit~\cite{Kulikov2025FlowEdit} on the strictly frozen Scale-RAE generator. Compared with unmasked FlowEdit, our anchored masks substantially improve background preservation across both multi-instance COCO and localized PIE-Bench scenes.
+
+\noindent\textbf{Unified Instruction-Based Editing.}
+Table~\ref{tab:editing_main} evaluates our unified Steer-RAE editor across three editing benchmarks. Without latent residual gating, all ungated DiT variants (unsteered, conditioned on unanchored $\Delta Z$, conditioned on a scalar $\|\Delta Z\|_2$ mask, or conditioned on anchored $\Delta Z$) suffer severe background corruption. Adding parameter-free latent residual gating is the primary driver of background preservation, reducing PIE-Bench LPIPS by nearly 3$\times$ under the Balanced gate and over 5$\times$ under the Normalized and Sharp gates, with a corresponding trade-off in Directional CLIP. Comparing unanchored and anchored gating, the raw unanchored gate achieves slightly higher PIE-Bench PSNR than our softer Balanced gate while our Balanced gate preserves higher target edit strength on multi-instance COCO; at matched edit strength on multi-instance COCO (Normalized gate, Tgt Dir CLIP 0.0805 vs.\ 0.0809), background anchoring further improves both background and same-class distractor PSNR. On MagicBrush, our Balanced gate improves background PSNR, pixel L1 error, and DINO consistency over all ungated baselines.
+
+\noindent\textbf{Qualitative Analysis.}
+Figure~\ref{fig:editing_qual} compares visual editing behavior across PIE-Bench and multi-instance COCO. Ungated editors alter global color tone, lighting, and surrounding structures well outside the target region, whereas adding latent residual gating confines edits locally, and our Normalized anchored gate best preserves fine lettering, monochrome backgrounds, and same-class distractors.
+
+%==============================================================================
+\section{Limitations and Conclusion}
+\label{sec:conclusion}
+
+\noindent\textbf{Limitations.}
+Several limitations remain. Most notably, due to limited compute and paired editing data in this course project, the overall visual quality and instruction-following fidelity of our current unified editor remain moderate compared with large-scale foundation image editors, and operating natively on Scale-RAE's $16\times 16$ latent grid constrains fine boundary precision on small objects. In addition, overly sharp latent gating trades off edit strength for background preservation, making the Balanced and Normalized gates the most practical operating points. On visual understanding benchmarks, extended steering still exhibits a mild specialization trade-off on pure DINOv2 geometric correspondence (SPair-71k) and fine-grained classification (StanfordCars), while zero-shot anomaly gains remain concentrated in pixel-level localization.
+
+\noindent\textbf{Conclusion.}
+Starting from an independent reproduction of SteerViT, we diagnosed how language steering perturbs frozen visual tokens and extended it toward open-world grounding and localized editing. Decoupling \texttt{[CLS]} from cross-attention with lightweight per-token gating and absent-target calibration strengthens dense grounding while preserving the pretrained backbone. Anchoring background tokens inside Representation Autoencoder space substantially suppresses global feature drift and enables unified single-LLM editing without user masks, suggesting that lightweight token-level steering provides a practical link between visual grounding and localized editing.
+
+\section*{Author Contributions}
+Both authors contributed to reproducing the SteerViT baseline and verifying evaluation parity. 
+\begin{itemize}
+  \item Jiacong Fang led the Representation-Autoencoder diagnosis and unified image editing extensions, assisted with baseline reproduction, and wrote the report.
+  \item Yubin Ke led the core SteerViT reproduction and contributed to the visual understanding and grounding improvements. 
+\end{itemize}
+
+
+\section*{LLM Usage Statement}
+The research ideas and diagnostic hypotheses in this project were developed through iterative discussions with Gemini 4 Neon and GPT Astra. Gemini 4 Neon further assisted with experimental code organization, drafting the initial manuscript, and generating the vector and qualitative figures in this report. All experiments were executed independently, and every quantitative result, mathematical formulation, visual comparison, and final wording in the manuscript was reviewed and edited by the authors.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}
