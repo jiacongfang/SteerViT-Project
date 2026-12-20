@@ -1,0 +1,394 @@
+% !TeX program = xelatex
+% Build with XeLaTeX, BibTeX, then XeLaTeX twice.
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage{cvpr}
+\usepackage{xeCJK}
+\defaultCJKfontfeatures{}
+\setCJKmainfont[BoldFont=FandolSong-Bold.otf,ItalicFont=FandolKai-Regular.otf]{FandolSong-Regular.otf}
+\setCJKsansfont[BoldFont=FandolHei-Bold.otf]{FandolHei-Regular.otf}
+\setCJKmonofont{FandolFang-Regular.otf}
+\renewcommand{\figurename}{图}
+\renewcommand{\tablename}{表}
+\renewcommand{\refname}{参考文献}
+\setlength{\emergencystretch}{1.5em}
+\linespread{1.12}
+
+\title{可控视觉表征的拓展\\解耦的开放世界视觉定位与基于表征自编码器的图像编辑}
+
+\author{Jiacong Fang \qquad Yubin Ke\\
+北京大学\\
+{\tt\small \{jiacong\_fang, yubinke\}@stu.pku.edu.cn}\\[4pt]
+{\small 视觉与语言课程项目报告}}
+
+\begin{document}
+
+\twocolumn[{%
+\renewcommand\twocolumn[1][]{#1}%
+\maketitle
+\begin{center}
+  \captionsetup{type=figure}
+  \includegraphics[width=0.90\textwidth]{cvpr_figures/orig_steervit_teaser.pdf}
+  \caption{\textbf{所选论文 SteerViT~\cite{Ruthardt2026SteerViT} 的核心思路。}对同一张图像输入不同的自然语言提示，SteerViT 就能将 \texttt{[CLS]} 的注意力和全局视觉嵌入引向查询指定的概念（如“猫”），同时保持底层 ViT 参数冻结。}
+  \label{fig:orig_teaser}
+  \vspace{8pt}
+\end{center}
+}]
+
+\centerline{\large\bfseries 摘要}
+\vspace{6pt}
+\noindent 《可控视觉表征》（SteerViT）在冻结的视觉 Transformer 中加入轻量级门控交叉注意力，利用指代表达分割任务训练模型，使视觉特征随提示而变化。我们梳理了 SteerViT 的研究动机和设计，复现了其条件检索准确率和可视化结果。根据诊断实验，我们从两个方向拓展了该方法。第一，针对全局 \texttt{[CLS]} 与局部图像块特征的漂移，以及空间 softmax 下置信度校准不佳的问题，我们将交叉注意力限制在图像块上，并加入注意力路由、零初始化的逐 token 门控、掩码裁剪对比对齐、背景锚定和目标缺失校准。在报告的 12 项视觉指标中，有 11 项超过官方 SteerViT。第二，为了将可控表征用于局部图像编辑，我们把 SteerViT 与表征自编码器结合。冻结的像素解码器揭示了原始引导方式造成的严重背景特征漂移。只增加背景锚定损失就能恢复背景保真度，并支持共用一个语言模型的上下文 DiT 编辑器。在此基础上，潜空间残差门控显著改善了对背景和干扰物的保留。
+
+\section{引言}
+\label{sec:intro}
+
+DINOv2~\cite{Oquab2024DINOv2} 和 MAE~\cite{He2022MAE} 等自监督视觉 Transformer（ViT）能捕捉丰富的语义与几何结构，但下游任务的意图不会改变它们对同一图像的编码。CLIP~\cite{Radford2021CLIP}、SigLIP~2~\cite{Tschannen2025SigLIP2} 等视觉语言模型及多模态大语言模型（MLLM），通常在视觉编码完成后或在数十亿参数的语言主干中融合语言，因而难以按查询调整视觉模型的中间特征。SteerViT~\cite{Ruthardt2026SteerViT} 采用了相反的处理顺序。它冻结预训练 ViT 和文本编码器，通过在指代表达分割任务上训练的轻量级门控交叉注意力，把文本条件直接注入视觉网络的中间层。
+
+在这项课程作业中，我们学习、复现并诊断了 SteerViT，随后从两个互补的方向拓展了它。
+
+\noindent\textbf{改进视觉理解与定位。}
+我们在原有和扩展的视觉基准上评估 SteerViT，发现全局 \texttt{[CLS]} 和空间图像块的特征都会漂移。开放世界中，当提示指向不存在的目标或小目标时，置信度的校准也较差。为此，我们采用仅作用于图像块的交叉注意力、注意力路由、带缩放的逐 token 门控、掩码裁剪对比对齐、背景锚定，以及不依赖目标面积的缺失校准。
+
+\noindent\textbf{将 SteerViT 用于 RAE 图像编辑。}
+将 SteerViT 与表征自编码器（RAE~\cite{Zheng2025RAE}、Scale-RAE~\cite{Tong2026ScaleRAE}）结合后，我们可以借助冻结的像素解码器，直接观察常规引导造成的严重背景特征漂移。只加入背景锚定损失就能恢复背景保真度。这种方法既支持无需训练的局部 FlowEdit~\cite{Kulikov2025FlowEdit}，也支持共享一个语言模型的上下文 DiT 编辑器。我们在 PIE-Bench~\cite{Ju2024DirectInversion}、多实例 COCO~\cite{Lin2014COCO} 和 MagicBrush~\cite{Zhang2023MagicBrush} 上进行了评估。
+
+\section{所选论文概述与复现}
+\label{sec:paper_repro}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.75\columnwidth]{cvpr_figures/orig_steervit_pipeline.pdf}
+  \caption{\textbf{原始 SteerViT 的训练架构~\cite{Ruthardt2026SteerViT}。}在冻结的 ViT 模块之间插入可训练的轻量级门控交叉注意力层，使用指代目标掩码，通过图像块级软交叉熵进行监督。}
+  \label{fig:orig_pipeline}
+\end{figure}
+
+\subsection{SteerViT 概述}
+\label{sec:steervit_overview}
+
+\noindent\textbf{研究动机。}
+DINOv2~\cite{Oquab2024DINOv2} 等通用自监督 ViT 擅长检索、分类和密集预测，但其表征固定不变。由于预训练图像中存在摄影者的取景偏好，最显眼的物体往往主导了图像表征。以图~\ref{fig:orig_teaser} 为例，未经引导的 DINOv2 主要把室内场景编码为“猫”，忽略了“书架”和“遥控器”等较小的目标。以往的多模态架构难以兼顾文本可控性和通用视觉表征质量。CLIP~\cite{Radford2021CLIP}、SigLIP~\cite{Zhai2023SigLIP} 等双编码器在完成视觉编码后才融合两种模态，文本无法改变内部视觉特征。开放词汇定位模型可以受文本引导，但专门面向检测与分割。MLLM 在数十亿参数的语言主干中融合视觉信息，得到的特征偏向语言，视觉保真度较低，推理开销较高。
+
+\noindent\textbf{核心思路与架构。}
+SteerViT~\cite{Ruthardt2026SteerViT} 将 MLLM 的融合方向反过来，在冻结的 ViT 内部提前融合语言信息，构建以视觉为中心的多模态表征（图~\ref{fig:orig_pipeline}）。模型冻结 DINOv2 ViT-B/14 与 RoBERTa-Large~\cite{Liu2019RoBERTa}，用可训练的两层 MLP 适配器将经过 $\ell_2$ 归一化的文本 token 映射到视觉特征维度。与 Flamingo~\cite{Alayrac2022Flamingo} 类似，视觉 token 通过轻量级多头交叉注意力读取文本。该模块插在奇数编号的 ViT 块（$\ell\in\{1,3,5,7,9,11\}$）的自注意力之前。
+\begin{equation}
+  X'_\ell = X_\ell + \tanh(\alpha \cdot a_\ell)\, \mathrm{CA}_\ell(X_\ell, H_t),
+  \label{eq:steervit_gca}
+\end{equation}
+其中，视觉 token 对适配后的文本 token $H_t$ 计算注意力。$a_\ell$ 是初始化为零的标量门，$\alpha$ 是推理时的缩放系数。由于 $a_\ell=0$，训练开始时模型与冻结的 ViT 完全等价。推理时调整 $\alpha$，可以在文本可控性和原始特征保真度之间取舍，类似于自上而下、由任务引导的视觉注意力。
+
+\noindent\textbf{以定位作为代理任务。}
+SteerViT 的关键发现是，仅凭图像块级的指代表达分割任务，即可获得通用的语义可控性，无需像素解码器。训练时仅更新文本适配器、交叉注意力层（合计约 2100 万个可训练参数）和线性图像块预测头。损失为引导后的末层图像块特征 $Z_1$ 与归一化指代掩码 $q$~\cite{Yu2016RefCOCO} 之间的空间软交叉熵。
+\begin{equation}
+  \mathcal{L}_{\mathrm{seg}} = -\sum_{i=1}^{N} q_i \log \mathrm{softmax}_i(w^\top Z_{1,i} + b).
+  \label{eq:softce}
+\end{equation}
+交叉注意力层需要把提示信息传递给对应的图像块，由此同时引导了空间注意力与全局 \texttt{[CLS]} 的语义。这种能力可以零样本迁移到条件检索（CORE）、注意力引导（MOSAIC）~\cite{Ruthardt2026SteerViT} 和工业异常定位（MVTec AD~\cite{Bergmann2019MVTec}）。
+
+\begin{figure*}[t]
+  \centering
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{cvpr_figures/fig2_repro_attention.pdf}
+  \caption{多物体场景中不同提示对 \texttt{[CLS]} 注意力的引导。}
+    \label{fig:repro_attn}
+  \end{subfigure}
+  \hfill
+  \begin{subfigure}[b]{0.49\textwidth}
+    \centering
+    \includegraphics[width=\textwidth]{cvpr_figures/fig2_repro_core.pdf}
+  \caption{CORE 厨房场景的条件检索。}
+    \label{fig:repro_core}
+  \end{subfigure}
+  \caption{\textbf{使用复现权重得到的可视化结果。}（a）不读取提示的 DINOv2 集中关注最显眼的区域。在 $2\times2$ 的多场景拼图和拥挤的露天市场中，复现的 SteerViT 能随提示将 \texttt{[CLS]} 注意力转移到不同物体上。（b）在所示 CORE 厨房样例中，未经引导的 DINOv2 主要匹配橱柜布局，每次查询的前四个结果均未命中目标。复现的 SteerViT 在不同厨房中每次均命中 4 个目标。}
+  \label{fig:repro_visuals}
+\end{figure*}
+
+\begin{table}[t]
+  \centering
+  \caption{\textbf{复现 SteerViT（DINOv2 ViT-B/14）。}CORE 包含 6 类场景的 2,390 条查询。表中给出训练 8 万步和 12.5 万步时的 Precision@1（\%），批大小为 192。训练 12.5 万步的模型达到原论文报告的 96.0\% 水平，验证集上的目标区域概率质量也超过官方发布权重。}
+  \label{tab:repro}
+  \footnotesize
+  \setlength{\tabcolsep}{2.6pt}
+  \resizebox{\columnwidth}{!}{%
+  \begin{tabular}{@{}lcccc@{}}
+    \toprule
+    \textbf{评估子集} & \textbf{无引导} & \textbf{官方} & \textbf{复现（80k）} & \textbf{复现（125k）} \\
+    \midrule
+    CORE 浴室 & 55.40 & \textbf{99.20} & 99.00 & \textbf{99.20} \\
+    CORE 厨房 & 38.00 & \textbf{98.80} & 98.40 & \textbf{98.80} \\
+    CORE 客厅 & 32.80 & \textbf{97.00} & 96.20 & 95.40 \\
+    CORE 公园 & 56.28 & 93.95 & 93.95 & \textbf{96.28} \\
+    CORE 住宅区 & 34.86 & \textbf{98.29} & 97.71 & 96.57 \\
+    CORE 街道 & 46.80 & \textbf{91.20} & 90.20 & 90.60 \\
+    \midrule
+    \textbf{CORE 总体 P@1} & 43.81 & \textbf{96.44} & 95.90 & 96.07 \\
+    \textbf{CORE 总体 P@5} & 35.25 & \textbf{95.24} & 94.79 & 94.84 \\
+    \midrule
+    验证集目标概率质量 & --- & 65.93 & --- & \textbf{69.45} \\
+    验证集损失 $\downarrow$ & --- & 4.517 & --- & \textbf{4.396} \\
+    \bottomrule
+  \end{tabular}}
+\end{table}
+
+\subsection{复现结果}
+\label{sec:repro}
+
+在开展拓展实验前，我们按照原论文的预算，从头训练了 SteerViT（DINOv2 ViT-B/14 搭配冻结的 RoBERTa-Large），共使用 2400 万次正样本图像与表达配对。我们还用官方发布的权重验证了评估流程，确认能够复现官方分数。
+
+\noindent\textbf{定量结果对比。}
+表~\ref{tab:repro} 汇总了 CORE 全部 2,390 条查询的分场景和总体条件检索准确率，以及独立指代验证集的指标。复现模型的 CORE 总体 P@1 为 96.07\%，接近论文报告的 96.0\% 和官方权重的 96.44\%，比未经引导的 DINOv2 高出 52 个百分点以上。两种 SteerViT 在室内外场景的表现趋势一致。浴室和厨房的准确率均达到 98.8\% 以上，杂乱的街道场景最难。在指代验证集上，复现模型分配给目标区域的概率质量略高（69.45\% 对 65.93\%），分割损失也更低。MOSAIC 和 Waterbirds 得分与官方模型相差几个百分点（表~\ref{tab:vision_main}）。
+
+\noindent\textbf{定性验证。}
+图~\ref{fig:repro_visuals} 用我们训练的权重复现了 SteerViT 的两种典型行为。图~\ref{fig:repro_attn} 中，未经引导的 DINOv2 始终关注最显眼的区域。无论是 $2\times2$ 的多场景拼图还是拥挤的露天市场，复现模型都能将末层 \texttt{[CLS]} 注意力引向查询指定的概念。图~\ref{fig:repro_core} 中，未经引导的 DINOv2 根据橱柜布局和光照检索厨房，每条查询均命中 0/4。复现模型降低了全局场景相似性的影响，每次都能检索到 4 个含指定小物体的不同厨房。
+
+\section{研究动机与诊断分析}
+\label{sec:motivation}
+
+复现结果证实 SteerViT 在分布内条件检索上表现出色。进一步考察语言引导如何改变视觉网络内部的 token 后，我们发现了几个具体的失效情形，由此提出两个拓展方向。
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=1\linewidth]{cvpr_figures/fig5_rae_diagnosis.pdf}
+  \caption{\textbf{利用原生 Scale-RAE 的冻结解码器进行定性诊断。}未锚定的 SteerViT 使背景褪色、对比度下降（相对无引导重建的 PSNR 为 $14.7$ 至 $15.4$\,dB），各图像块的特征漂移幅度近似相同（$\mathrm{FG/BG}\approx 1.0$ 至 $1.1\times$）。仅在损失中加入背景锚定（第~\ref{sec:method_rae} 节）便能较好地保留背景（$20.8$ 至 $26.1$\,dB），使特征位移集中在指代物体上。}
+  \label{fig:rae_diag}
+\end{figure*}
+
+\subsection{视觉理解与定位的局限}
+\label{sec:motiv_vision}
+
+SteerViT 希望在引入文本控制的同时保留 DINOv2 的通用视觉表征。为检验这一目标能否在条件检索以外的任务上实现，我们在几类互补的基准上评估了官方模型。Waterbirds~\cite{Sagawa2020Waterbirds} 检验模型能否摆脱栖息地背景等虚假相关性来识别鸟类，StanfordCars~\cite{Krause2013StanfordCars} 考查细粒度识别。几何匹配与分割任务包括 SPair-71k~\cite{Min2019SPair} 的语义关键点对应、DAVIS-2017~\cite{PontTuset2017DAVIS} 的视频目标掩码传播和 CAMO~\cite{Le2019CAMO} 的伪装物体分割。开放世界定位任务包括 gRefCOCO~\cite{Liu2023gRefCOCO} 中目标缺失时的拒识，以及 PACO~\cite{Ramanathan2023PACO} 中的小部件定位。测试揭示了两项相互关联的结构性局限。
+
+\noindent\textbf{缺乏约束的 \texttt{[CLS]} 与图像块特征漂移。}
+在式~\eqref{eq:steervit_gca} 中，交叉注意力通过同一个标量门 $a_\ell$，把文本直接注入 \texttt{[CLS]} 和所有图像块。式~\eqref{eq:softce} 只约束秩为 1 的线性投影 $w^\top Z_{1,i}$，且对统一的加性偏移不敏感。因此，我们推测 \texttt{[CLS]} 和非目标图像块的特征都会偏离 DINOv2 预训练形成的特征流形。表~\ref{tab:vision_main} 显示，与冻结的 DINOv2 相比，SteerViT 在需要忽略背景的全局分类和密集空间任务上都有明显退化。Waterbirds 最差组准确率下降近 14 个百分点，CAMO 的 $F_{1,\max}$ 下降 17 个百分点，DAVIS-2017 下降近 5 个百分点。这与第~\ref{sec:motiv_rae} 节观察到的像素级背景漂移一致。
+
+\noindent\textbf{目标缺失或过小时的空间 softmax 校准问题。}
+空间 softmax 强制图像中所有图像块的概率之和为 1，隐含假定每条提示都指向图中存在且尺寸常见的物体。即便目标不在场景中，模型仍会把概率集中到无关图像块上，导致 gRefCOCO 上出现较多误报。同样，当目标只占图像的一小部分时，例如 PACO 的物体部件分割，固定阈值定位也容易失效。
+
+\subsection{生成式解码与编辑中的背景漂移}
+\label{sec:motiv_rae}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=.96\linewidth]{cvpr_figures/fig3_method_pipeline.pdf}
+  \caption{\textbf{沿用 SteerViT 图示风格绘制的两个拓展方向。}（a）\textbf{解耦的开放世界 SteerViT。}文本交叉注意力仅作用于图像块，逐 token 门控额外增加 0.04\% 的可训练参数。\texttt{[CLS]} 跳过交叉注意力，经冻结的自注意力聚合引导后的图像块。训练时结合末层注意力路由、掩码裁剪对比对齐（Virtual-Crop InfoNCE）、背景锚定和不依赖面积的目标缺失校准。（b）\textbf{统一的 Steer-RAE 编辑器。}第一阶段使用背景锚定的 SigLIP~2 引导模块，第二阶段使用 512 个 token 的上下文 DiT，两者共享 Qwen2.5-1.5B 主干。在冻结的 RAE 解码前，以无参数的潜空间残差门控进行融合。}
+  \label{fig:method_pipeline}
+\end{figure*}
+
+近来的表征自编码器（RAE~\cite{Zheng2025RAE}、Scale-RAE~\cite{Tong2026ScaleRAE}）结合了冻结的视觉编码器、像素解码器 $D(\cdot)$ 和基于整流流的扩散 Transformer（DiT）~\cite{Peebles2023DiT,Lipman2023FlowMatching,Liu2023RectifiedFlow}。像素解码器能将视觉 token 直接映射回 RGB 空间。因此，将 SteerViT 移植到 Scale-RAE 原生的 SigLIP~2 编码器后，可以借助 $D(Z_1)$，直接观察引导后的特征相对无引导特征 $Z_0$ 在像素层面造成了哪些变化。
+
+如图~\ref{fig:rae_diag} 所示，在“右边的显示器”或“食物的左上四分之一区域”等指代场景中，对常规引导后的 token $Z_1$ 解码，会发现严重的全局背景特征漂移。尽管提示只涉及一个局部区域，缺少锚定的引导却使整个未编辑背景的颜色和对比度变淡。背景与前景 token 受扰动的程度几乎相同（$\mathrm{FG/BG}=1.05\times$）。我们通过替换 token 验证了退化来源。仅将纯背景 token 换回无引导特征 $Z_0$，解码后的背景均方误差（MSE）就减少了 88.4\%，而恢复前景 token 几乎没有影响。
+
+对于按指令编辑图像的任务，难点在于改变目标的同时保留周边背景和同类干扰物。在冻结的生成器上，免训练的掩码 FlowEdit~\cite{Kulikov2025FlowEdit} 在掩码准确时能很好地保留未编辑像素，但往往难以实现较大的语义变化。微调未经引导的上下文 DiT 能实现较强的语义编辑，却会改变背景和干扰物。我们在引导模块内部直接锚定背景 token，并与上下文 RAE 编辑器结合，以兼顾这两方面。
+
+\section{方法}
+\label{sec:method}
+
+图~\ref{fig:method_pipeline} 概括了基于同一轻量级交叉注意力引导主干的两种拓展，分别用于视觉定位（图~\ref{fig:method_pipeline}a）和局部 RAE 图像编辑（图~\ref{fig:method_pipeline}b）。两个方向共用背景锚定目标，编辑分支保留了 Scale-RAE 原有的轻量级 SigLIP~2 和 Qwen 接口。
+
+\subsection{解耦的开放世界 SteerViT}
+\label{sec:method_vision}
+
+我们引入一组轻量级改动（图~\ref{fig:method_pipeline}a），以避免文本直接引起 \texttt{[CLS]} 漂移，抑制非目标图像块漂移，并在无需辅助解码器的情况下校准开放世界提示的置信度。
+
+\noindent\textbf{仅作用于图像块的交叉注意力与注意力路由。}
+每个交叉注意力块都完全跳过 \texttt{[CLS]}，使语言仅调制空间图像块。\texttt{[CLS]} 只通过冻结 ViT 的自注意力获得与查询相关的语义。我们用归一化目标掩码 $q$ 监督末层从 \texttt{[CLS]} 指向图像块的平均注意力 $\bar{a}_{\mathrm{cls}}$。
+\begin{equation}
+  \mathcal{L}_{\mathrm{route}} = -\sum_{i=1}^{N} q_i \log \bar{a}_{\mathrm{cls},i}.
+  \label{eq:route}
+\end{equation}
+
+\noindent\textbf{零初始化的逐 token 缩放门控。}
+为了让背景图像块能够抑制不必要的文本扰动，同时在初始化时保持恒等映射，我们使用一个按 token 计算的轻量级偏移量，调节每层的标量门。该偏移量由层归一化后的视觉输入 $\tilde{x}_{\ell,i}=\mathrm{LN}(x_{\ell,i})$ 和交叉注意力更新量 $\Delta\tilde{x}_{\ell,i}=\mathrm{LN}(\Delta x_{\ell,i})$ 计算得到，通道维度为 $C$。
+\begin{equation}
+  \gamma_{\ell,i}=\tanh\!\left(\alpha\left(a_\ell+C^{-1/2}u_\ell^\top [\tilde{x}_{\ell,i};\,\Delta\tilde{x}_{\ell,i}]\right)\right).
+  \label{eq:tgate}
+\end{equation}
+其中 $a_\ell$ 和 $u_\ell$ 均初始化为零，因此初始时有 $\gamma_{\ell,i}=0$。
+
+\noindent\textbf{掩码裁剪对齐与背景锚定。}
+直接拉近有引导和无引导的 \texttt{[CLS]} 会使交叉注意力门值缩小，削弱可控性。我们采用对称 InfoNCE~\cite{Oord2018InfoNCE}（Virtual-Crop InfoNCE，$\mathcal{L}_{\mathrm{vc}}$），将引导后的 \texttt{[CLS]} 与冻结主干提取的真实掩码目标区域表征对齐。当目标占图像面积不足一半时，使用无引导的整图 \texttt{[CLS]} 作为难负样本。同时，我们按背景占比 $1-s_i$ 对余弦距离加权，其中 $s_i$ 为图像块 $i$ 的前景覆盖率。
+\begin{equation}
+  \mathcal{L}_{\mathrm{bg}}^{\mathrm{vis}}=
+  \frac{\sum_i (1-s_i)\left[1-\cos\!\left(Z_{1,i},\mathrm{sg}(Z_{0,i})\right)\right]}
+  {\sum_i (1-s_i)+10^{-6}} .
+  \label{eq:bg_anchor}
+\end{equation}
+其中 $\mathrm{sg}(\cdot)$ 表示停止梯度传播。
+
+\noindent\textbf{不依赖面积的目标缺失校准。}
+为了支持无目标拒识、校准图像块概率，并避免惩罚小物体或小缺陷，我们加入一个可学习的目标缺失 logit $l_{\mathrm{null}}$，用内容词不重叠的负提示，结合平衡的软交叉熵（SoftCE）、图像块二元交叉熵（BCE）与 Dice 损失进行训练。在图像层面，用不依赖面积的峰值 logit BCE 损失 $\mathcal{L}_{\mathrm{pres}}$ 校准目标存在概率。对于图像块得分 $l_i$，该概率为 $p_{\mathrm{pres}}=\sigma(\max_i l_i)$。
+
+\subsection{统一的 Steer-RAE 图像编辑器}
+\label{sec:method_rae}
+
+为了在 Scale-RAE 的统一潜空间中结合可控视觉特征与生成式编辑，我们采用两阶段设计（图~\ref{fig:method_pipeline}b）。
+
+\noindent\textbf{第一阶段，带背景锚定的原生引导模块。}
+我们在 Scale-RAE 冻结的 SigLIP~2 视觉主干的奇数层中插入门控交叉注意力，优化 $\mathcal{L}=\mathcal{L}_{\mathrm{seg}}+\lambda_{\mathrm{bg}}\mathcal{L}_{\mathrm{bg}}^{\mathrm{RAE}}$。令 $B=\{i:s_i=0\}$ 为纯背景图像块集合，则
+\[
+  \mathcal L_{\mathrm{bg}}^{\mathrm{RAE}}=\frac{1}{C|B|}\sum_{i\in B}\|Z_{1,i}-\mathrm{sg}(Z_{0,i})\|_2^2 .
+\]
+统一编辑器的第一阶段直接复用 Scale-RAE 冻结的 Qwen2.5-1.5B~\cite{Yang2024Qwen25} 作为文本编码器，无需外接语言模型。
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{原始与扩展视觉基准的 12 项指标对比。}同为 2400 万次正样本曝光时，本文 RoBERTa 版（额外增加 0.04\% 的可训练参数）分别在 12 项指标中的 11 项超过官方 SteerViT 和冻结的 DINOv2。SigLIP~2 版在 MVTec 像素级定位和错误提示敏感度上表现最佳。后训练版额外训练 1.5 万步。Drop（W-Pr.）表示错误提示带来的性能下降，Open-CORE 表示 CORE 目标缺失判别的 AUROC。}
+  \label{tab:vision_main}
+  \footnotesize
+  \setlength{\tabcolsep}{2.8pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lcccccccccccc@{}}
+    \toprule
+    & \multicolumn{6}{c}{\textbf{原始基准}} & \multicolumn{6}{c}{\textbf{扩展基准}} \\
+    \cmidrule(lr){2-7}\cmidrule(lr){8-13}
+    \textbf{模型} & \textbf{CORE} & \textbf{Drop} & \textbf{MOSAIC} & \textbf{WB} & \textbf{RefVal} & \textbf{MVTec} & \textbf{Open-CORE} & \textbf{gRef} & \textbf{gRef} & \textbf{DAVIS} & \textbf{CAMO} & \textbf{PACO} \\
+    \textbf{(训练预算)} & P@1 & W-Pr. & AP & WGA & pm / IoU@0.5 & AUROC / PRO & AUROC & N-acc & gIoU & $\mathcal{J}\&\mathcal{F}$ & $F_{1,\max}$ & $F_{1,\max}$ \\
+    \midrule
+    DINOv2 (无引导) & 43.81 & 0.00 & 20.94 & \textbf{88.01} & 15.97 / 12.74 & 79.53 / 49.21 & 50.00 & 0.00 & 11.00 & 44.31 & 50.80 & 11.00 \\
+    官方 SteerViT~\cite{Ruthardt2026SteerViT} & 96.44 & 46.82 & 62.89 & 74.14 & 65.93 / 36.00 & 88.62 / 81.22 & 91.17 & 37.97 & 35.24 & 39.67 & 33.87 & 10.73 \\
+    复现 SteerViT & 96.07 & 49.29 & 57.95 & 70.56 & 69.45 / 34.80 & 88.10 / 81.64 & 89.82 & 44.19 & 36.83 & 44.54 & 38.83 & 36.02 \\
+    \midrule
+    \textbf{本文 (RoBERTa, 2400 万次)} & 95.65 & 50.00 & \textbf{77.96} & 83.80 & \textbf{72.05 / 54.79} & 88.88 / 82.46 & 93.79 & 57.30 & 50.17 & 47.19 & \textbf{51.16} & 56.66 \\
+    \textbf{本文 (SigLIP~2, 2400 万次)} & 95.77 & \textbf{51.63} & 75.58 & 80.84 & 70.73 / 53.76 & \textbf{89.24 / 82.76} & 93.11 & 52.43 & 47.97 & \textbf{47.40} & 49.63 & 52.36 \\
+    \textbf{本文 (后训练, +15k)} & \textbf{96.57} & 50.08 & 77.53 & 80.53 & 70.45 / 51.18 & 86.06 / 78.57 & \textbf{95.60} & \textbf{65.00} & \textbf{51.95} & 46.86 & 32.76 & \textbf{58.83} \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=.92\linewidth]{cvpr_figures/fig4_vision_benchmarks.pdf}
+  \caption{\textbf{视觉基准的定量提升与逐 token 门控消融。}（a）在同等 2400 万次曝光下，相对官方 SteerViT 在原始与扩展基准（含 PartImageNet~\cite{He2022PartImageNet}）上的绝对提升，单位为百分点。（b）在 512 万次曝光下对逐 token 门控（增加 0.04\% 参数）进行受控消融。}
+  \label{fig:vision_gains}
+\end{figure*}
+
+\noindent\textbf{第二阶段，使用单一语言模型的上下文 DiT。}
+给定源图像潜变量 $x_{\mathrm{src}}$ 和编辑指令 $T$，我们用 LoRA~\cite{Hu2022LoRA} 适配 Qwen2.5-1.5B 和 Scale-RAE 的 LightningDiT。将 256 个带噪的目标 token $x_t$ 与 256 个干净的源上下文 token $x_{\mathrm{src}}$ 拼为长度 512 的序列。两者共享空间对齐的二维旋转位置编码（RoPE）频率~\cite{Su2024RoPE}，以时间偏移的整流流速度匹配目标进行训练~\cite{Liu2023RectifiedFlow}。第一阶段以特征位移 $\Delta Z=Z_1-Z_0$ 或其逐 token 范数 $\|\Delta Z_i\|_2$ 为第二阶段提供条件，空间编辑图 $g$ 则用于采样后的潜变量融合。潜空间门控对保留未编辑像素更有效。
+
+\noindent\textbf{无参数的潜空间残差门控。}
+推理时，共享的 Qwen2.5-1.5B 承担两种角色，无需再加载一个语言模型。设空间编辑图为 $g\in[0,1]^{16\times16}$，第二阶段生成的潜变量为 $\hat{x}_0$。在调用一次冻结的 RAE 像素解码器之前，我们直接在原生潜空间中进行无参数残差融合。
+\begin{equation}
+  x_0^{\mathrm{out}} = (1 - g)\odot x_{\mathrm{src}} + g \odot \hat{x}_0.
+  \label{eq:latent_gate}
+\end{equation}
+这样可以结合第二阶段的语义编辑能力和第一阶段经背景锚定获得的定位能力，避免在像素空间粘贴回原图造成的伪影。
+
+\section{实验}
+\label{sec:experiments}
+
+\subsection{实现细节}
+\label{sec:impl}
+
+\noindent\textbf{视觉表征模型。}
+所有 DINOv2 ViT-B/14 模型的输入为 $336\times336$，对应 $24\times24$ 个图像块。训练使用 16 张 A100 和 BF16 精度，数据来自 COCO~\cite{Lin2014COCO} 与 Visual Genome~\cite{Krishna2017VisualGenome} 的指代表达分割任务，共约 218 万对样本。经检查，所有评估基准的测试图像都与训练图像无重叠。训练预算与原论文一致，正样本图像和表达共配对 2400 万次。复现模型训练 12.5 万步，批大小为 192。解耦模型训练 93,750 步，批大小为 256。文本特征来自冻结的 RoBERTa-Large 或 SigLIP~2 SO400M~\cite{Tschannen2025SigLIP2}。各损失权重为 $\lambda_{\mathrm{route}}=0.25$、$\lambda_{\mathrm{vc}}=0.20$、$\lambda_{\mathrm{bg}}=0.14$ 和 $\lambda_{\mathrm{pres}}=0.25$。与 SteerViT 约 2100 万个可训练参数相比，额外参数仅占 0.04\%。我们还从复现的 SteerViT 权重出发，用解耦目标再微调 1.5 万步，评估了这个后训练版本。
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{原生 Scale-RAE 解码器诊断（$N=200$）与 CORE 空间池化（2,390 条查询）。}以无引导的 RAE 重建图为参照测量背景 PSNR 和 LPIPS。仅通过损失锚定背景，就能使背景均方漂移 $E_{\mathrm{bg}}$ 降至原来的 $1/22$ 到 $1/103$，背景 PSNR 最多提高 8.10\,dB（配对 $t$ 检验，$p=1.44\times10^{-34}$）。在 CORE 上，按位移加权的 $Z_0$ 池化和按预测头加权的 $Z_1$ 池化也得到改善。}
+  \label{tab:rae_lens}
+  \footnotesize
+  \setlength{\tabcolsep}{5.8pt}
+\resizebox{\textwidth}{!}{  \begin{tabular}{@{}lcccccc@{}}
+    \toprule
+    \textbf{SigLIP~2 SO400M 引导方式} & \textbf{$E_{\mathrm{bg}}$} $\downarrow$ & \textbf{前景/背景} $\uparrow$ & \textbf{背景 PSNR (dB)} $\uparrow$ & \textbf{背景 LPIPS} $\downarrow$ & \textbf{位移加权 $Z_0$} & \textbf{预测头加权 $Z_1$} \\
+    \midrule
+    无锚定 ($\lambda_{\mathrm{bg}}{=}0$) & 1.445 & 1.05$\times$ & 16.01 & 0.265 & 45.69 & 93.39 \\
+    \textbf{锚定 ($\lambda_{\mathrm{bg}}{=}1$, 仅损失)} & 0.066 & 3.50$\times$ & 22.64 & 0.080 & 78.49 & 94.69 \\
+    \textbf{锚定 ($\lambda_{\mathrm{bg}}{=}5$, 仅损失)} & \textbf{0.014} & \textbf{5.70$\times$} & \textbf{24.11} & \textbf{0.058} & \textbf{85.86} & 93.77 \\
+    \textbf{锚定 + 逐 token 门控 (+0.021\%)} & 0.066 & 4.31$\times$ & 22.39 & 0.082 & 81.67 & \textbf{94.81} \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{统一指令图像编辑器在三个基准上的表现。}PIE-Bench 局部子集、多实例 COCO 和 MagicBrush 均使用 Qwen2.5-1.5B 与 LightningDiT，采样 30 步，$\mathrm{CFG}=4.0$。背景和干扰物 PSNR 的参照分别以 r、s、t 标明，对应 RAE 重建图、源图和真实目标图。潜空间残差门控带来了主要的背景保留收益，代价是编辑强度有所下降。编辑强度相近时，第一阶段的背景锚定能进一步提高保真度。}
+  \label{tab:editing_main}
+  \footnotesize
+  \setlength{\tabcolsep}{3.4pt}
+  \resizebox{\textwidth}{!}{%
+  \begin{tabular}{@{}lcccccccccc@{}}
+    \toprule
+    & \multicolumn{4}{c}{\textbf{PIE-Bench ($N=228$)}} & \multicolumn{3}{c}{\textbf{Multi-Instance COCO ($N=32$)}} & \multicolumn{3}{c}{\textbf{MagicBrush ($N=1{,}053$)}} \\
+    \cmidrule(lr){2-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+    \textbf{统一 Steer-RAE} & \textbf{背景 PSNR} & \textbf{背景 LPIPS} & \textbf{结构} & \textbf{DirCLIP} & \textbf{背景 PSNR} & \textbf{干扰物 PSNR} & \textbf{目标方向性} & \textbf{背景 PSNR} & \textbf{L1} & \textbf{DINO} \\
+    \textbf{编辑器变体} & (r, dB) $\uparrow$ & (r) $\downarrow$ & 距离 $\downarrow$ & $\uparrow$ & (s, dB) $\uparrow$ & (s, dB) $\uparrow$ & CLIP $\uparrow$ & (t, dB) $\uparrow$ & $\downarrow$ & $\uparrow$ \\
+    \midrule
+    无引导 上下文 DiT & 18.32 & 0.2280 & 0.0614 & \textbf{0.1609} & 14.06 & 13.45 & 0.0981 & 11.47 & 0.1404 & 0.8189 \\
+    无锚定 引导 + DiT & 18.76 & 0.2259 & 0.0561 & 0.1531 & 14.71 & 14.32 & 0.0968 & 11.47 & 0.1388 & 0.8042 \\
+    仅掩码上下文 + DiT & 18.85 & 0.2176 & 0.0580 & 0.1539 & 14.44 & 13.61 & 0.0953 & 11.49 & 0.1369 & 0.8185 \\
+    无锚定 + 原始门控 & 24.74 & 0.0732 & 0.0355 & 0.1429 & 17.80 & 16.23 & 0.0809 & --- & --- & --- \\
+    \midrule
+    本文 (锚定, 无门控) & 18.14 & 0.2345 & 0.0626 & 0.1600 & 13.89 & 13.23 & \textbf{0.1077} & 11.45 & 0.1431 & 0.8111 \\
+    \textbf{本文 (锚定 + Balanced 门控)} & 24.47 & 0.0792 & 0.0349 & 0.1388 & 17.34 & 15.41 & 0.0902 & \textbf{12.20} & \textbf{0.1003} & \textbf{0.8707} \\
+    \textbf{本文 (锚定 + Normalized 门控)} & 27.75 & 0.0429 & 0.0277 & 0.1176 & 18.44 & 16.70 & 0.0805 & --- & --- & --- \\
+    \textbf{本文 (锚定 + Sharp 门控)} & \textbf{29.21} & \textbf{0.0337} & \textbf{0.0251} & 0.1035 & \textbf{18.74} & \textbf{16.94} & 0.0767 & --- & --- & --- \\
+    \bottomrule
+  \end{tabular}}
+\end{table*}
+
+\noindent\textbf{Steer-RAE 编辑模型。}
+所有 RAE 实验均在 4 张 A800 上基于 Scale-RAE 进行。模型使用 SigLIP~2 SO400M/14（输入 $224\times224$，潜变量网格为 $16\times16$）、Qwen2.5-1.5B 和 LightningDiT-2.4B。在解码器诊断中，我们训练 13 个位于奇数层的交叉注意力模块，训练 3 万步，批大小为 96。背景锚定权重 $\lambda_{\mathrm{bg}}\in\{0,1,5\}$，该损失不增加参数。可选的逐 token 门控增加 0.021\% 的参数。在统一编辑任务中，第二阶段用配对编辑数据微调 Qwen LoRA（$r=32$）和 DiT LoRA（$r=64$），训练 6000 步，批大小为 48。推理时使用 30 步欧拉采样和无分类器引导（$\mathrm{CFG}=4.0$）~\cite{Ho2022CFG}。我们评估了三种潜空间门控，分别是较柔和的平移 sigmoid（Balanced）、按峰值归一化的概率图（Normalized）和经温度缩放的高对比度图（Sharp）。
+
+\subsection{视觉理解基准}
+\label{sec:exp_vision}
+
+我们将解耦模型与未经引导的 DINOv2、官方 SteerViT 和复现模型进行对比。评估覆盖原 SteerViT 基准，以及目标缺失时的定位、物体部件~\cite{Ramanathan2023PACO,He2022PartImageNet}、视频传播和伪装目标分割等扩展任务。结果见表~\ref{tab:vision_main} 和图~\ref{fig:vision_gains}。
+
+\noindent\textbf{主要结果。}
+仅增加 0.04\% 的可训练参数，本文 RoBERTa 版（2400 万次曝光）在表~\ref{tab:vision_main} 的 12 项指标中有 11 项优于官方 SteerViT，与冻结的 DINOv2 相比也有 11 项占优。提升最明显的任务包括开放世界定位（gRefCOCO、RefVal、PACO）、注意力引导（MOSAIC），以及原始引导导致性能低于 DINOv2 的任务（Waterbirds、DAVIS-2017、CAMO）。解耦表征在 CAMO 上恢复到了冻结 DINOv2 的水平，在 DAVIS-2017 上超过了它。复现模型在 PACO 上已显著优于官方权重，可能与空间 softmax 对阈值敏感有关。解耦模型在复现基础上又提高了 20.6 个百分点。
+
+\noindent\textbf{文本编码器与后训练。}
+用冻结的 SigLIP~2 文本编码器替换 RoBERTa 后，MVTec AD 零样本像素级异常定位的各项表现均有改善，对错误提示的敏感度也有所提高。从标准 SteerViT 权重继续训练得到的模型在 CORE P@1、Open-CORE 和 gRefCOCO 的目标缺失拒识上表现最佳。不过，它在 2400 万次曝光预算之外多训练了 1.5 万步，也部分继承了未经锚定的初始模型的密集特征漂移。
+
+\noindent\textbf{组件消融。}
+受控消融验证了各个组件的作用。在 \texttt{[CLS]} 仍直接接受交叉注意力时，简单地进行余弦对齐会使门值缩小，导致 MOSAIC 上的可控性大幅降低。通过仅作用于图像块的交叉注意力、注意力路由和掩码裁剪对齐实现解耦后，即使不使用逐 token 门控，也能恢复较强的可控性。如图~\ref{fig:vision_gains}b 所示，在同为 512 万次曝光的条件下，逐 token 门控持续改善了对空间细节敏感的任务，尤其是伪装物体分割（CAMO）与细粒度描述定位（PODS~\cite{Ruthardt2026SteerViT}）。
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=1\linewidth]{cvpr_figures/fig6_editing_qualitative.pdf}
+  \caption{\textbf{PIE-Bench 与多实例 COCO 上的指令编辑定性对比。}没有门控的编辑器（无引导 DiT、未锚定且无门控的引导模型）会使热带天空褪色（第一行），扭曲铁丝篮的几何形状（第二行），让黑白房间泛黄（第三行），并破坏车站标牌上的文字（第四行）。潜空间残差门控抑制了这些全局变化，其中采用峰值归一化的锚定门控在各场景中整体保留效果最好。}
+  \label{fig:editing_qual}
+\end{figure*}
+
+\subsection{RAE 诊断与图像编辑}
+\label{sec:exp_rae}
+
+我们在三种设置下评估 RAE 拓展，分别是 Scale-RAE 原生 SigLIP~2 编码器的冻结解码器特征诊断、冻结生成器上的免训练掩码 FlowEdit，以及统一的指令编辑。指令编辑使用 PIE-Bench~\cite{Ju2024DirectInversion}、多实例 COCO~\cite{Lin2014COCO} 和 MagicBrush~\cite{Zhang2023MagicBrush}，指标包括 PSNR、感知距离 LPIPS~\cite{Zhang2018LPIPS}、结构距离和方向性 CLIP。
+
+\noindent\textbf{冻结解码器诊断。}
+表~\ref{tab:rae_lens} 与图~\ref{fig:rae_diag} 比较了 Scale-RAE 原生编码器上有无背景锚定的不同引导方式。仅加入背景锚定损失，背景漂移最多降低约两个数量级，解码背景的 PSNR 最多恢复 8.1\,dB，特征位移高度集中在所指目标上。更清晰的定位也改善了条件检索。在 CORE 上，按位移加权的 $Z_0$ 池化提高了 40 个百分点以上，按预测头加权的 $Z_1$ 池化最高达到 94.81\% 的 P@1。
+
+\noindent\textbf{免训练 FlowEdit。}
+在微调编辑器前，我们做了一项中间验证。根据锚定引导模块产生的特征位移生成定位掩码，再将其输入完全冻结的 Scale-RAE 生成器上的掩码 FlowEdit~\cite{Kulikov2025FlowEdit}。与无掩码的 FlowEdit 相比，锚定模型产生的掩码在多实例 COCO 与 PIE-Bench 局部场景中都明显改善了背景保留效果。
+
+\noindent\textbf{统一的指令图像编辑。}
+表~\ref{tab:editing_main} 汇总了统一 Steer-RAE 编辑器在三个基准上的表现。没有潜空间残差门控时，所有 DiT 变体都会严重破坏背景，包括无引导、以未锚定的 $\Delta Z$ 为条件、以标量 $\|\Delta Z\|_2$ 掩码为条件和以锚定的 $\Delta Z$ 为条件的模型。无参数潜空间残差门控是改善背景保留的主要因素。在 PIE-Bench 上，Balanced 门控使背景 LPIPS 降至约三分之一，Normalized 和 Sharp 门控使其降至五分之一以下，代价是方向性 CLIP 下降。比较有无锚定的门控时，未经锚定的原始门控在 PIE-Bench 上的 PSNR 略高于更柔和的 Balanced 门控，后者则在多实例 COCO 上保留了更强的目标编辑能力。当多实例 COCO 上的编辑强度相近时（Normalized 门控与未锚定门控的目标方向性 CLIP 分别为 0.0805 和 0.0809），背景锚定进一步提高了背景和同类干扰物的 PSNR。在 MagicBrush 上，Balanced 门控在背景 PSNR、像素 L1 误差和 DINO 一致性上都优于全部无门控基线。
+
+\noindent\textbf{定性分析。}
+图~\ref{fig:editing_qual} 比较了 PIE-Bench 和多实例 COCO 上的编辑结果。无门控编辑器会改变远离目标区域的整体色调、照明和周边结构。加入潜空间残差门控后，修改集中在局部区域。使用 Normalized 门控的锚定模型最能保留细小文字、黑白背景和同类干扰物。
+
+\section{局限与结论}
+\label{sec:conclusion}
+
+\noindent\textbf{局限。}
+本工作仍有若干局限。课程项目的算力和配对编辑数据有限，与大规模基础图像编辑模型相比，我们的统一编辑器在整体视觉质量与指令遵循程度上仍有差距。直接使用 Scale-RAE 的 $16\times16$ 潜变量网格也限制了小物体边界的精度。过于锐利的潜空间门控会牺牲编辑强度来保留背景，因此 Balanced 和 Normalized 是更实用的选择。在视觉理解方面，与原始 DINOv2 相比，拓展后的引导在几何对应（SPair-71k）和细粒度分类（StanfordCars）上仍有轻微的任务偏向，零样本异常检测的提升则主要集中在像素级定位。
+
+\noindent\textbf{结论。}
+我们从独立复现 SteerViT 出发，诊断了语言引导对冻结视觉 token 的影响，并将其拓展到开放世界定位与局部图像编辑。让 \texttt{[CLS]} 绕过交叉注意力，再加入轻量级逐 token 门控和目标缺失校准，能够在保留预训练主干的同时改善密集定位。在表征自编码器空间中锚定背景 token，可以显著抑制全局特征漂移，并支持使用单个大语言模型、无需用户提供掩码的统一图像编辑。这说明轻量级 token 引导可以连接视觉定位与局部编辑。
+
+\section*{作者贡献}
+两位作者共同参与了 SteerViT 基线复现和评估结果一致性验证。
+\begin{itemize}
+\item Jiacong Fang 负责表征自编码器诊断与统一图像编辑拓展，协助复现基线并撰写报告。
+\item Yubin Ke 负责 SteerViT 的核心复现工作，并参与视觉理解与定位改进。
+\end{itemize}
+
+\section*{大语言模型使用声明}
+本项目的研究思路与诊断假设是在与 Gemini 4 Neon 和 GPT Astra 的多轮讨论中形成的。Gemini 4 Neon 还协助整理实验代码、起草报告初稿，并生成文中的矢量图和定性结果图。所有实验均独立完成，作者对报告中的每项定量结果、数学表述、可视化对比和最终措辞均进行了审阅与编辑。
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

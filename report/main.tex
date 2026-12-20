@@ -139,7 +139,7 @@ Although our reproduction confirms SteerViT's strength on in-distribution condit
 \begin{figure*}[t]
   \centering
   \includegraphics[width=\textwidth]{cvpr_figures/fig5_rae_diagnosis.pdf}
-  \caption{\textbf{Qualitative frozen-decoder diagnosis on native Scale-RAE.} Unanchored SteerViT washes out background color and contrast ($14.7$--$15.4$\,dB vs.\ unsteered reconstruction) and exhibits nearly uniform patch drift ($\mathrm{FG/BG} \approx 1.0$--$1.1\times$). Loss-only background anchoring (Sec.~\ref{sec:method_vision}) preserves the background cleanly ($20.8$--$26.1$\,dB) and concentrates patch displacement onto the referred object.}
+  \caption{\textbf{Qualitative frozen-decoder diagnosis on native Scale-RAE.} Unanchored SteerViT washes out background color and contrast ($14.7$--$15.4$\,dB vs.\ unsteered reconstruction) and exhibits nearly uniform patch drift ($\mathrm{FG/BG} \approx 1.0$--$1.1\times$). Loss-only background anchoring (Sec.~\ref{sec:method_rae}) preserves the background cleanly ($20.8$--$26.1$\,dB) and concentrates patch displacement onto the referred object.}
   \label{fig:rae_diag}
 \end{figure*}
 
@@ -189,23 +189,25 @@ In every cross-attention block, we bypass the \texttt{[CLS]} token completely so
 \end{equation}
 
 \noindent\textbf{Zero-Initialized Scaled Per-Token Gate.}
-To let background patches suppress unnecessary text perturbation while preserving identity initialization, we modulate each layer's scalar gate with a lightweight per-token factor computed from layer-normalized visual input $\tilde{x}_{\ell,i}=\mathrm{LN}(x_{\ell,i})$ and cross-attention update $\Delta\tilde{x}_{\ell,i}=\mathrm{LN}(\Delta x_{\ell,i})$ of channel width $C$:
+To let background patches suppress unnecessary text perturbation while preserving identity initialization, we modulate each layer's scalar gate with a lightweight per-token offset computed from layer-normalized visual input $\tilde{x}_{\ell,i}=\mathrm{LN}(x_{\ell,i})$ and cross-attention update $\Delta\tilde{x}_{\ell,i}=\mathrm{LN}(\Delta x_{\ell,i})$ of channel width $C$.
 \begin{equation}
-  \gamma_{\ell,i} = \tanh(\alpha a_\ell) \cdot 2\sigma\!\big(C^{-1/2} u_\ell^\top [\tilde{x}_{\ell,i};\, \Delta\tilde{x}_{\ell,i}] + b_\ell\big),
+  \gamma_{\ell,i}=\tanh\!\left(\alpha\left(a_\ell+C^{-1/2}u_\ell^\top [\tilde{x}_{\ell,i};\,\Delta\tilde{x}_{\ell,i}]\right)\right).
   \label{eq:tgate}
 \end{equation}
-where $u_\ell$ and $b_\ell$ are zero-initialized so $2\sigma(0)=1$ at initialization.
+Initializing both $a_\ell$ and $u_\ell$ to zero gives $\gamma_{\ell,i}=0$.
 
 \noindent\textbf{Masked-Crop Alignment and Background Anchoring.}
-Naively pulling steered \texttt{[CLS]} toward unsteered \texttt{[CLS]} shrinks cross-attention gates and weakens steerability. Instead, we align steered \texttt{[CLS]} to the frozen backbone's representation of the ground-truth masked target region using symmetric InfoNCE~\cite{Oord2018InfoNCE} (Virtual-Crop InfoNCE, $\mathcal{L}_{\mathrm{vc}}$), treating the unsteered full-image \texttt{[CLS]} as a hard negative whenever the target occupies less than half the image. Simultaneously, we anchor pure background patches $B = \{i : s_i = 0\}$ (patches with zero ground-truth mask overlap) to their unsteered frozen features $Z_0$:
+Naively pulling steered \texttt{[CLS]} toward unsteered \texttt{[CLS]} shrinks cross-attention gates and weakens steerability. Instead, we align steered \texttt{[CLS]} to the frozen backbone's representation of the ground-truth masked target region using symmetric InfoNCE~\cite{Oord2018InfoNCE} (Virtual-Crop InfoNCE, $\mathcal{L}_{\mathrm{vc}}$), treating the unsteered full-image \texttt{[CLS]} as a hard negative whenever the target occupies less than half the image. We weight the cosine distance between steered and unsteered features by the background fraction $1-s_i$, where $s_i$ is the foreground fraction of patch $i$.
 \begin{equation}
-  \mathcal{L}_{\mathrm{bg}} = \frac{1}{|B|} \sum_{i \in B} \frac{1}{C}\,\|Z_{1,i} - \mathrm{sg}(Z_{0,i})\|_2^2,
+  \mathcal{L}_{\mathrm{bg}}^{\mathrm{vis}}=
+  \frac{\sum_i (1-s_i)\left[1-\cos\!\left(Z_{1,i},\mathrm{sg}(Z_{0,i})\right)\right]}
+  {\sum_i (1-s_i)+10^{-6}} .
   \label{eq:bg_anchor}
 \end{equation}
-with stop-gradient $\mathrm{sg}(\cdot)$, leaving boundary patches unconstrained.
+Here, $\mathrm{sg}(\cdot)$ denotes stop-gradient.
 
 \noindent\textbf{Area-Invariant Absent-Target Calibration.}
-To support no-target rejection and calibrated patch probabilities without penalizing small objects or defects, we add a single learnable absent-target logit $l_{\mathrm{null}}$ and train with disjoint negative prompts using balanced SoftCE, patch BCE, and Dice objectives. Image-level presence is calibrated through an area-invariant peak-logit BCE loss $\mathcal{L}_{\mathrm{pres}}$ over $p_{\mathrm{pres}} = \sigma(\max_i l_i - l_{\mathrm{null}})$ on the patch logits $l_i$.
+To support no-target rejection and calibrated patch probabilities without penalizing small objects or defects, we add a single learnable absent-target logit $l_{\mathrm{null}}$ and train with disjoint negative prompts using balanced SoftCE, patch BCE, and Dice objectives. Image-level presence is calibrated through an area-invariant peak-logit BCE loss $\mathcal{L}_{\mathrm{pres}}$ over $p_{\mathrm{pres}} = \sigma(\max_i l_i)$ on the patch logits $l_i$.
 
 \subsection{Unified Steer-RAE Image Editor}
 \label{sec:method_rae}
@@ -213,7 +215,11 @@ To support no-target rejection and calibrated patch probabilities without penali
 To couple steerable visual features with generative editing inside Scale-RAE's unified latent space, we adopt a two-stage design (Fig.~\ref{fig:method_pipeline}b).
 
 \noindent\textbf{Stage 1: Background-Anchored Native Steerer.}
-We interleave odd-layer gated cross-attention into Scale-RAE's frozen SigLIP~2 visual tower and optimize $\mathcal{L} = \mathcal{L}_{\mathrm{seg}} + \lambda_{\mathrm{bg}}\mathcal{L}_{\mathrm{bg}}$ using Eq.~\eqref{eq:bg_anchor}. In our unified editor, Stage~1 directly reuses Scale-RAE's frozen Qwen2.5-1.5B~\cite{Yang2024Qwen25} backbone as its text encoder, avoiding any external language tower.
+We interleave odd-layer gated cross-attention into Scale-RAE's frozen SigLIP~2 visual tower and optimize $\mathcal{L} = \mathcal{L}_{\mathrm{seg}} + \lambda_{\mathrm{bg}}\mathcal{L}_{\mathrm{bg}}^{\mathrm{RAE}}$. Let $B=\{i:s_i=0\}$ denote the set of pure background patches. We define
+\[
+  \mathcal L_{\mathrm{bg}}^{\mathrm{RAE}}=\frac{1}{C|B|}\sum_{i\in B}\|Z_{1,i}-\mathrm{sg}(Z_{0,i})\|_2^2 .
+\]
+In our unified editor, Stage~1 directly reuses Scale-RAE's frozen Qwen2.5-1.5B~\cite{Yang2024Qwen25} backbone as its text encoder, avoiding any external language tower.
 
 \begin{table*}[t]
   \centering
@@ -248,10 +254,10 @@ We interleave odd-layer gated cross-attention into Scale-RAE's frozen SigLIP~2 v
 \end{figure*}
 
 \noindent\textbf{Stage 2: Single-LLM In-Context DiT.}
-Given a source latent $x_{\mathrm{src}}$ and editing instruction $T$, we adapt Qwen2.5-1.5B and Scale-RAE's LightningDiT via LoRA~\cite{Hu2022LoRA}. We concatenate 256 noisy target tokens $x_t$ and 256 clean source context tokens $x_{\mathrm{src}}$ into a 512-token sequence sharing spatially aligned 2D RoPE frequencies~\cite{Su2024RoPE}, trained under shifted rectified-flow velocity matching~\cite{Liu2023RectifiedFlow}. Stage~1 can condition Stage~2 either through its steered feature displacement $\Delta Z = Z_1 - Z_0$ (or scalar $\|\Delta Z\|_2$) or through its calibrated spatial editing map $g$, with latent gating proving far more effective at preserving unedited pixels.
+Given a source latent $x_{\mathrm{src}}$ and editing instruction $T$, we adapt Qwen2.5-1.5B and Scale-RAE's LightningDiT via LoRA~\cite{Hu2022LoRA}. We concatenate 256 noisy target tokens $x_t$ and 256 clean source context tokens $x_{\mathrm{src}}$ into a 512-token sequence sharing spatially aligned 2D RoPE frequencies~\cite{Su2024RoPE}, trained under shifted rectified-flow velocity matching~\cite{Liu2023RectifiedFlow}. Stage~1 conditions Stage~2 on the feature displacement $\Delta Z=Z_1-Z_0$ or its per-token norm $\|\Delta Z_i\|_2$, while the spatial editing map $g$ controls latent fusion after sampling. Latent gating is far more effective at preserving unedited pixels.
 
 \noindent\textbf{Parameter-Free Latent Residual Gating.}
-At inference, the shared Qwen2.5-1.5B performs two roles without loading a second language model. With Qwen LoRA disabled (preserving the frozen text states expected by Stage~1), Stage~1 predicts a calibrated spatial editing probability map $g \in [0,1]^{16\times 16}$. With LoRA enabled, Stage~2 generates the edited latent $\hat{x}_0$. Before calling the frozen RAE pixel decoder once, we apply parameter-free residual fusion directly in native latent space:
+At inference, the shared Qwen2.5-1.5B performs two roles without loading a second language model. Let $g\in[0,1]^{16\times16}$ denote the spatial editing map and $\hat{x}_0$ the edited latent generated by Stage~2. Before calling the frozen RAE pixel decoder once, we apply parameter-free residual fusion directly in native latent space:
 \begin{equation}
   x_0^{\mathrm{out}} = (1 - g)\odot x_{\mathrm{src}} + g \odot \hat{x}_0.
   \label{eq:latent_gate}
