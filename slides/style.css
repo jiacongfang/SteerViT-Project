@@ -1,0 +1,207 @@
+@import '@fontsource/source-sans-3/latin-400.css';
+@import '@fontsource/source-sans-3/latin-500.css';
+@import '@fontsource/source-sans-3/latin-600.css';
+@import '@fontsource/source-sans-3/latin-700.css';
+
+@font-face {
+  font-family: 'Linux Libertine';
+  src: url('./fonts/LinLibertine_RZ.otf') format('opentype');
+  font-weight: 600;
+  font-display: swap;
+}
+
+.oral {
+  --ink: #1c2430;
+  --soft: #4c5b69;
+  --green: #215d82;
+  --rust: #ac4328;
+  --rule: #d1d9d8;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+  color: var(--ink);
+  background: white;
+  font: 400 28px/1.4 'Avenir Next', 'Source Sans 3', sans-serif;
+  font-variant-numeric: tabular-nums;
+  padding: 32px 54px 35px;
+  text-wrap: pretty;
+}
+.oral * { box-sizing: border-box; }
+.oral header {
+  display: flex;
+  justify-content: space-between;
+  font-size: 21px;
+  line-height: 1.3;
+  font-weight: 630;
+  color: var(--green);
+  letter-spacing: .035em;
+}
+.oral header .running-title { display: flex; gap: 23px; color: var(--soft); font-weight: 500; letter-spacing: 0; }
+.oral header .running-title > span { font-variant-numeric: tabular-nums; }
+.oral h1, .oral h2, .oral h3, .oral p, .oral figure { margin: 0; }
+.oral h1 {
+  margin-top: 18px;
+  font-family: 'Linux Libertine', serif;
+  font-size: 46px;
+  font-weight: 600;
+  line-height: 54px;
+  letter-spacing: -.012em;
+}
+.oral h2 { font-size: 33px; font-weight: 660; line-height: 1.33; }
+.oral strong, .oral .accent { color: var(--green); font-weight: 600; }
+.oral b { font-weight: 700; }
+.oral em, .oral .cost { color: var(--rust); font-style: normal; font-weight: 640; }
+.oral .muted { color: var(--soft); }
+.oral .lead { margin-top: 16px; font-size: 25px; color: var(--soft); }
+.oral .endline {
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1.34;
+  position: absolute;
+  left: 54px;
+  right: 54px;
+  bottom: 42px;
+}
+.oral .caption { font-size: 20px; color: var(--soft); line-height: 1.35; }
+.oral figure img, .oral .triptych img { display: block; width: 100%; }
+.oral figcaption { font-size: 24px; text-align: center; margin-top: 12px; font-weight: 560; }
+.oral .triptych, .oral .quartet {
+  display: grid;
+  grid-template-columns: repeat(3,1fr);
+  gap: 26px;
+  margin-top: 32px;
+}
+.oral .quartet { grid-template-columns: repeat(4,1fr); gap: 16px; margin-top: 40px; }
+.oral .triptych img, .oral .quartet img { aspect-ratio: 1; object-fit: cover; }
+.oral .split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 56px;
+  align-items: center;
+  margin-top: 32px;
+}
+.oral .lines { display: flex; flex-direction: column; gap: 28px; }
+.oral .lines p { margin-top: 7px; color: var(--soft); font-size: 24px; }
+.oral .lines h2 { font-size: 30px; }
+.oral .after1, .oral .after2, .oral .after3, .oral .after4, .oral .swap {
+  transition: opacity .38s ease-out, translate .4s ease-out;
+}
+.oral[data-step="0"] :is(.after1,.after2,.after3,.after4),
+.oral[data-step="1"] :is(.after2,.after3,.after4),
+.oral[data-step="2"] :is(.after3,.after4),
+.oral[data-step="3"] .after4 {
+  opacity: 0;
+  translate: 0 6px;
+  pointer-events: none;
+}
+.oral svg { display: block; overflow: visible; }
+.oral svg text { fill: var(--ink); font-size: 24px; font-weight: 540; }
+.oral svg text:where(:not([class])) { font-weight: 500; }
+.oral svg .label { font-size: 20px; fill: var(--soft); }
+.oral svg .key { fill: var(--green); font-weight: 600; }
+.oral svg .risk { fill: var(--rust); font-weight: 650; }
+.oral svg .heavy { font-weight: 700; }
+.oral .hero {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.hero .hero-type { width: 567px; }
+.hero .hero-type h1 {
+  font-size: 61px;
+  letter-spacing: -.016em;
+  margin: 26px 0 24px;
+  line-height: 1.2;
+}
+.hero .hero-type .english { font-size: 24px; font-weight: 620; color: var(--green); }
+.hero .hero-type .sub { font-size: 26px; color: var(--soft); }
+.hero .byline { margin-top: 84px; font-size: 23px; font-weight: 610; }
+.hero .byline p { font-size: 20px; color: var(--soft); margin-top: 7px; font-weight: 460; }
+.hero .hero-image { position: relative; width: 437px; }
+.hero .hero-image img { width: 100%; }
+.hero .hero-image svg { position: absolute; inset: 0; }
+.oral .annotations text {
+  font-size: 17px;
+  font-weight: 700;
+  paint-order: stroke;
+  fill: white;
+  stroke: rgb(14 24 32 / 75%);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+.annotations .remote-box { stroke: white; stroke-width: 2.4; transition: stroke .35s, stroke-width .35s; }
+.oral .annotations .remote-label { transition: fill .35s; }
+:is(.oral:not([data-step="0"]), .highlight-remote) .annotations .remote-label { fill: #42ffd0; }
+:is(.oral:not([data-step="0"]), .highlight-remote) .annotations .remote-box { stroke: #42ffd0; stroke-width: 3.3; }
+.oral .examples {
+  display: flex;
+  align-items: center;
+  gap: 48px;
+  height: 436px;
+}
+.oral .examples img { width: 100%; }
+.oral .examples .main-photo { width: 320px; flex-shrink: 0; }
+.oral .examples .answers { flex: 1; display: grid; grid-template-columns: repeat(3,1fr); gap: 18px; }
+.oral .examples .answers img { aspect-ratio: 1; object-fit: cover; }
+.oral .examples .answers figcaption { font-size: 24px; }
+.oral .training { margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 30px; }
+.oral .objectives {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 30px;
+  margin-top: 25px;
+  text-align: center;
+  font-size: 22px;
+}
+.oral .objectives .katex-display { margin: 14px 0 0; font-size: 25px; }
+.oral .patch-loss { margin-top: 15px; }
+.oral .patch-loss .katex-display { margin-top: 8px; }
+.oral .loss-summary { margin-top: 18px; text-align: center; font-size: 24px; }
+.oral .market-takeaway { margin-top: 38px; font-size: 28px; font-weight: 500; }
+.hero .hero-type .resources { margin-top: 54px; font-size: 23px; line-height: 1.65; }
+.hero .hero-type .resources b { font-weight: 660; }
+.oral .chapter { display: grid; grid-template-columns: 415px 1fr; gap: 42px; align-items: center; }
+.oral .chapter .hero-type { width: 100%; }
+.oral .chapter .hero-type h1 { font-size: 59px; line-height: 62px; margin: 22px 0 28px; }
+.oral .chapter .hero-type .sub { font-size: 27px; text-wrap: balance; }
+.oral .chapter .hero-type .resources { margin-top: 35px; }
+.oral .twins { display: grid; grid-template-columns: 1fr 1fr; gap: 15px; align-items: start; }
+.oral .twins img { aspect-ratio: 1; width: 100%; object-fit: cover; }
+.oral .twins figcaption { margin-top: 14px; font-size: 24px; font-weight: 600; }
+.oral .twins figure { position: relative; }
+.oral .twins svg { position: absolute; inset: 0; width: 100%; }
+.oral .chapter .twins figure.after1 { transition: opacity .45s, translate .45s; }
+.oral .paper-figure { display: grid; grid-template-columns: 524px 1fr; gap: 50px; align-items: center; margin-top: 10px; }
+.oral .paper-figure h1 { font-size: 42px; line-height: 48px; margin: 0 0 26px; }
+.oral .paper-figure p { font-size: 23px; margin-top: 19px; }
+.oral .paper-figure a { font-size: 19px; color: var(--soft); }
+.oral .big { font-size: 76px; line-height: 1.15; font-weight: 700; letter-spacing: -.055em; }
+.oral .match { display: grid; grid-template-columns: 307px 1fr; gap: 61px; align-items: center; margin-top: 24px; }
+.oral .match .hits { display: grid; grid-template-columns: repeat(4,1fr); gap: 9px; }
+.oral .match .hit-label { font-size: 22px; display: flex; justify-content: space-between; margin-bottom: 9px; }
+.oral .match .hits img { width: 100%; }
+.oral .match .after2 { margin-top: 18px; }
+.oral .absent { display: grid; grid-template-columns: 354px 1fr; align-items: center; gap: 60px; margin-top: 38px; }
+.oral .absent .prompt { margin-bottom: 24px; font-size: 34px; }
+.oral .absent .answer { font-size: 52px; line-height: 1.25; font-weight: 700; margin-top: 35px; }
+.oral .diag { display: grid; grid-template-columns: repeat(2, 1fr); gap: 40px; margin-top: 45px; }
+.oral .diag section { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; align-items: end; }
+.oral .diag section img { width: 100%; }
+.oral .diag h2 { grid-column: 1 / -1; font-size: 26px; margin-bottom: 4px; }
+.oral .diag .caption { text-align: center; margin-top: 4px; }
+.oral .rae-loss { display: flex; align-items: center; gap: 40px; margin: 16px auto 0; width: 946px; font-size: 23px; }
+.oral .rae-loss .katex-display { margin: 0; font-size: 23px; }
+.oral .rae-loss > p { line-height: 1.25; }
+.oral .credits { display: flex; gap: 58px; margin-top: 50px; }
+.oral .credits figure { flex: 1; text-align: center; }
+.oral .credits img { margin: 0 auto; width: 234px; height: 234px; }
+.oral .credits a { color: var(--green); text-decoration: underline; text-underline-offset: .16em; }
+.oral .credits p { font-size: 21px; color: var(--soft); margin-top: 9px; }
+.oral .detail-triptych { margin-top: 20px; }
+.oral .detail-triptych img { width: 100%; height: 229px; object-position: top; }
+.oral .detail-triptych img + img { height: auto; margin-top: 12px; aspect-ratio: auto; }
+@media (prefers-reduced-motion: reduce), print {
+  .oral *, .oral *::before, .oral *::after { animation: none !important; transition: none !important; }
+}

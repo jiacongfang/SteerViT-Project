@@ -12,6 +12,8 @@ Peking University · *Vision and Language Course Project*
 [![Scale-RAE](https://img.shields.io/badge/Backbone-Scale--RAE-orange)](https://github.com/ZitengWangNYU/Scale-RAE)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 
+**Presentation** · [View PDF](slides/SteerViT.pdf) · [Download offline HTML with bilingual speaker notes](slides/SteerViT.html?raw=true) · [Slidev source](slides/)
+
 </div>
 
 This repository accompanies our Peking University *Vision and Language* course project report ([`report/main.pdf`](report/main.pdf)), which studies, reproduces, diagnoses, and extends **Steerable Visual Representations (SteerViT)**. Starting from an independent reproduction of SteerViT on DINOv2 ViT-B/14 (**96.07%** vs. 96.0% reported CORE P@1), we identify unconstrained `[CLS]` and spatial patch feature drift as well as spatial-softmax miscalibration on absent or small targets, and develop two lightweight extensions: (1) **Decoupled Open-World SteerViT** for visual understanding and grounding, and (2) **Unified Steer-RAE** for background-anchored, localized instruction-based image editing inside Scale-RAE's native latent space.
